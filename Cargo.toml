@@ -1,0 +1,28 @@
+[package]
+name = "sheetguard"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "Data-contract checker for CSV files: types, required values, ranges and patterns, with the line and column of every failure"
+license = "MIT"
+repository = "https://github.com/LucasCarreiro/sheetguard"
+keywords = ["csv", "validation", "data-quality", "data-contract", "cli"]
+categories = ["command-line-utilities"]
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+
+[dependencies]
+clap = { version = "4.6.10", features = ["derive", "wrap_help"] }
+regex = "1.13.2"
+serde = { version = "1.0.230", features = ["derive"] }
+thiserror = "2.0.21"
+toml = "1.2.3"
+
+[dev-dependencies]
+csv = "1.4.0"
