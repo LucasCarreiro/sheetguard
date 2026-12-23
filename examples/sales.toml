@@ -1,0 +1,51 @@
+[file]
+delimiter = ";"
+decimal_separator = ","
+thousands_separator = "."
+null_values = ["NULL", "-"]
+
+[[column]]
+name = "order_id"
+type = "text"
+pattern = 'SO-\d{6}'
+
+[[column]]
+name = "sold_on"
+type = "date"
+format = "DD/MM/YYYY"
+min = 2026-01-01
+max = 2026-12-31
+
+[[column]]
+name = "store"
+type = "integer"
+min = 1
+max = 40
+
+[[column]]
+name = "barcode"
+type = "text"
+pattern = '\d{13}'
+
+[[column]]
+name = "quantity"
+type = "integer"
+min = 1
+
+[[column]]
+name = "unit_price"
+type = "decimal"
+min = 0.01
+max = 5000
+max_decimals = 2
+
+[[column]]
+name = "channel"
+type = "text"
+one_of = ["store", "web", "phone"]
+
+[[column]]
+name = "note"
+type = "text"
+required = false
+max_length = 40

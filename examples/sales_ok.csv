@@ -1,0 +1,5 @@
+order_id;sold_on;store;barcode;quantity;unit_price;channel;note
+SO-000101;02/03/2026;7;7891000100103;2;12,34;store;
+SO-000102;02/03/2026;12;7891000100110;1;1.249,90;web;"Deliver after 18h; ring twice"
+SO-000103;03/03/2026;7;7891000100127;10;0,99;phone;-
+SO-000104;04/03/2026;31;7891000100134;1.200;3,5;store;NULL
