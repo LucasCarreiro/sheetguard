@@ -151,7 +151,7 @@ pub fn likely_delimiter(header: &[String], contract: &Contract) -> Option<char> 
     })
 }
 
-fn look_alike(left: &str, right: &str) -> bool {
+pub fn look_alike(left: &str, right: &str) -> bool {
     let (left, right) = (simplify(left), simplify(right));
     if left.is_empty() || right.is_empty() {
         return false;

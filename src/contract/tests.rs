@@ -152,3 +152,92 @@ fn matches_patterns_against_the_whole_cell() {
         "line 4: column `c`: `one_of` is empty"
     );
 }
+
+const ORDERS: &str = r#"
+[[column]]
+name = "order"
+type = "text"
+
+[[column]]
+name = "item"
+type = "integer"
+"#;
+
+fn orders_problem(table: &str) -> String {
+    problem(&format!("{ORDERS}\n{table}\n"))
+}
+
+#[test]
+fn reads_the_rules_that_span_columns() {
+    let contract = Contract::parse(&format!(
+        r#"
+{ORDERS}
+unique = true
+severity = "warning"
+
+[[unique]]
+columns = ["item", "order"]
+
+[[reference]]
+name = "orders"
+columns = ["order"]
+contract = "orders.toml"
+
+[[rule]]
+check = "item > 0"
+when = "order != 'X' and item != 5"
+"#
+    ))
+    .unwrap();
+    let uniques: Vec<_> = contract
+        .uniques
+        .iter()
+        .map(|unique| (unique.columns.as_slice(), unique.severity))
+        .collect();
+    assert_eq!(
+        uniques,
+        [
+            ([1].as_slice(), Severity::Warning),
+            ([1, 0].as_slice(), Severity::Error)
+        ]
+    );
+    let reference = &contract.references()[0];
+    assert_eq!(reference.key[0].name, "order");
+    assert_eq!(reference.file(), None);
+    assert_eq!(contract.rules[0].columns, [1, 0]);
+}
+
+#[test]
+fn points_at_mistakes_in_rules_that_span_columns() {
+    for (table, expected) in [
+        (
+            "[[unique]]\ncolumns = [\"order\", \"itm\"]",
+            "line 11: there is no column `itm`",
+        ),
+        (
+            "[[unique]]\ncolumns = [\n  \"order\",\n  \"order\",\n]",
+            "line 13: column `order` is listed twice",
+        ),
+        ("[[unique]]\ncolumns = []", "line 11: `columns` is empty"),
+        (
+            "[[reference]]\nname = \"x\"\ncolumns = [\"order\"]\nkey = [\"a\", \"b\"]\ncontract = \"x.toml\"",
+            "line 13: `columns` and `key` must list the same number of columns",
+        ),
+        (
+            "[[reference]]\nname = \" \"\ncolumns = [\"order\"]\ncontract = \"x.toml\"",
+            "line 11: `name` is empty",
+        ),
+        (
+            "[[rule]]\ncheck = \"item > 0\"\nmessage = \"\"",
+            "line 12: `message` is empty",
+        ),
+        (
+            "[[rule]]\ncheck = \"item > 0\"\nwhen = \"ordr = 'X'\"",
+            "line 12: `when`: there is no column `ordr`, did you mean `order`? (character 1)",
+        ),
+    ] {
+        assert_eq!(orders_problem(table), expected, "{table}");
+    }
+    let error = orders_problem("[[rule]]\ncheck = \"item > 0\"\nseverity = \"info\"");
+    assert!(error.contains("unknown variant `info`"), "{error}");
+}

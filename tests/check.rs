@@ -1,11 +1,14 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+mod support;
+
 use std::io::{self, BufReader, Read};
 
 use sheetguard::{
-    Contract, Encoding, Finding, HeaderProblem, OpenQuote, Options, Report, Rule, Stop, Subject,
-    check,
+    Checker, Contract, Encoding, Finding, HeaderProblem, OpenQuote, Options, Reference, Report,
+    Rule, Stop,
 };
+use support::summary;
 
 const STOCK: &str = r#"
 [[column]]
@@ -29,8 +32,22 @@ fn run(contract: &str, input: impl AsRef<[u8]>) -> Report {
 }
 
 fn run_with(contract: &str, input: impl AsRef<[u8]>, options: Options) -> Report {
+    checker(contract, options).check(input.as_ref()).unwrap()
+}
+
+fn checker(contract: &str, options: Options) -> Checker {
     let contract = Contract::parse(contract).unwrap();
-    check(input.as_ref(), &contract, options).unwrap()
+    Checker::new(contract, options, |reference: &Reference| {
+        Err(format!("unexpected reference {}", reference.name()))
+    })
+    .unwrap()
+}
+
+fn with_samples(samples: usize) -> Options {
+    Options {
+        samples,
+        ..Options::default()
+    }
 }
 
 fn only(report: &Report) -> &Finding {
@@ -38,21 +55,6 @@ fn only(report: &Report) -> &Finding {
         [finding] => finding,
         other => panic!("expected one finding, got {other:#?}"),
     }
-}
-
-fn summary(report: &Report) -> Vec<(String, Rule, Vec<u64>)> {
-    report
-        .findings
-        .iter()
-        .map(|finding| {
-            let subject = match &finding.subject {
-                Subject::Rows => "rows".to_owned(),
-                Subject::Column { name, .. } => name.clone(),
-            };
-            let lines = finding.samples.iter().map(|sample| sample.line).collect();
-            (subject, finding.rule, lines)
-        })
-        .collect()
 }
 
 #[test]
@@ -85,13 +87,13 @@ fn counts_every_failure_but_keeps_a_few_samples() {
     for _ in 0..1_000 {
         input.push_str("AB12,many,\n");
     }
-    let report = run_with(STOCK, &input, Options { samples: 3 });
+    let report = run_with(STOCK, &input, with_samples(3));
     let finding = only(&report);
     assert_eq!(finding.count, 1_000);
     assert_eq!(finding.samples.len(), 3);
-    assert_eq!(report.problems(), 1_000);
+    assert_eq!(report.errors(), 1_000);
 
-    let report = run_with(STOCK, &input, Options { samples: 0 });
+    let report = run_with(STOCK, &input, with_samples(0));
     assert_eq!(only(&report).count, 1_000);
     assert!(!report.passed());
 }
@@ -159,7 +161,7 @@ fn keeps_only_the_start_of_a_huge_value() {
         STOCK,
         format!("sku,units,comment\n{},1,\n", "\u{e9}".repeat(100_000)),
     );
-    let value = only(&report).samples[0].value.as_deref().unwrap();
+    let value = only(&report).samples[0].values[0].as_str();
     assert_eq!(value, "\u{e9}".repeat(200));
 }
 
@@ -224,7 +226,7 @@ fn stops_before_the_rows_when_the_file_cannot_be_the_right_one() {
         let report = run(contract, input);
         assert_eq!(report.stop, Some(expected));
         assert!(!report.passed());
-        assert_eq!(report.problems(), 1);
+        assert_eq!(report.errors(), 1);
     }
 }
 
@@ -328,8 +330,7 @@ impl Read for FailingDisk<'_> {
 
 #[test]
 fn never_mistakes_a_read_error_for_a_result() {
-    let contract = Contract::parse(STOCK).unwrap();
     let input = BufReader::new(FailingDisk(b"sku,units,comment\nAB12,1,\n"));
-    let error = check(input, &contract, Options::default()).unwrap_err();
+    let error = checker(STOCK, Options::default()).check(input).unwrap_err();
     assert_eq!(error.to_string(), "disk removed");
 }

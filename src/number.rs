@@ -15,11 +15,79 @@ impl Decimal {
         self.scale
     }
 
+    pub fn key(&self) -> (i128, u32) {
+        let shortest = self.without_trailing_zeros();
+        (shortest.units, shortest.scale)
+    }
+
+    pub fn negated(self) -> Self {
+        Self {
+            units: -self.units,
+            ..self
+        }
+    }
+
+    pub fn absolute(self) -> Self {
+        Self {
+            units: self.units.abs(),
+            ..self
+        }
+    }
+
+    pub fn plus(self, other: Self) -> Result<Self, Overflow> {
+        let (left, right) = (
+            self.without_trailing_zeros(),
+            other.without_trailing_zeros(),
+        );
+        let scale = left.scale.max(right.scale);
+        let units = left
+            .units_at(scale)?
+            .checked_add(right.units_at(scale)?)
+            .ok_or(Overflow)?;
+        Self::within_limits(units, scale)
+    }
+
+    pub fn times(self, other: Self) -> Result<Self, Overflow> {
+        let (left, right) = (
+            self.without_trailing_zeros(),
+            other.without_trailing_zeros(),
+        );
+        let units = left.units.checked_mul(right.units).ok_or(Overflow)?;
+        Self::within_limits(units, left.scale + right.scale)
+    }
+
+    fn within_limits(units: i128, scale: u32) -> Result<Self, Overflow> {
+        let result = Self { units, scale }.without_trailing_zeros();
+        if result.scale > MAX_DIGITS || result.units.abs() >= UNITS_LIMIT {
+            return Err(Overflow);
+        }
+        Ok(result)
+    }
+
+    fn units_at(&self, scale: u32) -> Result<i128, Overflow> {
+        10i128
+            .checked_pow(scale - self.scale)
+            .and_then(|factor| self.units.checked_mul(factor))
+            .ok_or(Overflow)
+    }
+
+    fn without_trailing_zeros(mut self) -> Self {
+        while self.scale > 0 && self.units % 10 == 0 {
+            self.units /= 10;
+            self.scale -= 1;
+        }
+        self
+    }
+
     fn split(&self) -> (i128, i128) {
         let one = 10i128.pow(self.scale);
         (self.units / one, self.units % one)
     }
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("the calculation needs more than {MAX_DIGITS} digits")]
+pub struct Overflow;
 
 impl From<i64> for Decimal {
     fn from(value: i64) -> Self {
@@ -288,6 +356,39 @@ mod tests {
         let largest = "9".repeat(38);
         let smallest = format!("0.{}1", "0".repeat(37));
         assert!(plain(&largest) > plain(&smallest));
+    }
+
+    #[test]
+    fn calculates_without_rounding() {
+        let sum = plain("0.1").plus(plain("0.2")).unwrap();
+        assert_eq!(sum, plain("0.3"));
+        let total = plain("3").times(plain("1249.90")).unwrap();
+        assert_eq!(total, plain("3749.70"));
+        let difference = plain("10").plus(plain("10.005").negated()).unwrap();
+        assert_eq!(difference, plain("-0.005"));
+        assert_eq!(difference.absolute(), plain("0.005"));
+    }
+
+    #[test]
+    fn refuses_results_that_do_not_fit() {
+        let large = plain(&"9".repeat(38));
+        assert_eq!(large.plus(plain("1")), Err(Overflow));
+        assert_eq!(large.plus(plain("0.1")), Err(Overflow));
+        assert_eq!(large.times(plain("10")), Err(Overflow));
+        assert_eq!(large.times(large), Err(Overflow));
+        let tiny = plain(&format!("0.{}1", "0".repeat(37)));
+        assert_eq!(tiny.times(plain("0.1")), Err(Overflow));
+        assert_eq!(tiny.times(plain("10.0")).unwrap().to_string().len(), 39);
+        assert_eq!(large.plus(large.negated()), Ok(plain("0")));
+    }
+
+    #[test]
+    fn gives_equal_numbers_the_same_key() {
+        for text in ["2.5", "2.50", "+2.500"] {
+            assert_eq!(plain(text).key(), (25, 1), "{text}");
+        }
+        assert_eq!(plain("0.00").key(), plain("-0").key());
+        assert_ne!(plain("25").key(), plain("2.5").key());
     }
 
     #[test]

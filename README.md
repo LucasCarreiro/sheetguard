@@ -7,7 +7,7 @@ It is aimed at the exports that business systems really produce: semicolons, dec
 ```console
 $ sheetguard check --contract examples/sales.toml examples/sales_broken.csv
 FAIL  examples/sales_broken.csv
-      8 rows checked against examples/sales.toml, 12 problems found
+      8 rows checked against examples/sales.toml, 12 errors found
 
 rows
   wrong number of fields, the header has 8: 1 row

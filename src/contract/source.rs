@@ -5,13 +5,15 @@ use serde::Deserialize;
 use toml::Spanned;
 use toml::value::{Datetime, Value};
 
+use super::across::{RawReference, RawRule, RawUnique};
 use super::{
     Bound, Bounds, Column, ColumnOrder, Contract, ContractProblem, ExtraColumns, FileRules, Kind,
-    Pattern, TextRules, TypeName,
+    Pattern, Severity, TextRules, TypeName, Unique,
 };
 use crate::date::{DatePattern, Moment, PatternError};
 use crate::encoding::Encoding;
 use crate::number::{Decimal, NumberFormat};
+use crate::row::ValueType;
 
 const MAX_FLOAT_DIGITS: usize = 15;
 
@@ -22,6 +24,12 @@ pub struct RawContract {
     file: RawFile,
     #[serde(default, rename = "column")]
     columns: Vec<RawColumn>,
+    #[serde(default, rename = "unique")]
+    uniques: Vec<RawUnique>,
+    #[serde(default, rename = "reference")]
+    references: Vec<RawReference>,
+    #[serde(default, rename = "rule")]
+    rules: Vec<RawRule>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -45,6 +53,10 @@ struct RawColumn {
     kind: TypeName,
     #[serde(default = "required_by_default")]
     required: bool,
+    #[serde(default)]
+    unique: bool,
+    #[serde(default)]
+    severity: Severity,
     min: Option<Spanned<Value>>,
     max: Option<Spanned<Value>>,
     max_decimals: Option<Spanned<u32>>,
@@ -68,7 +80,7 @@ pub struct Located {
     pub problem: ContractProblem,
 }
 
-fn located(span: ByteRange<usize>, problem: ContractProblem) -> Located {
+pub fn located(span: ByteRange<usize>, problem: ContractProblem) -> Located {
     Located {
         at: span.start,
         problem,
@@ -82,20 +94,43 @@ impl RawContract {
         }
         let file = self.file.build()?;
         let mut columns: Vec<Column> = Vec::with_capacity(self.columns.len());
+        let mut uniques = Vec::new();
         for raw in self.columns {
-            if columns
-                .iter()
-                .any(|column| column.name == *raw.name.get_ref())
-            {
-                let name = raw.name.get_ref().clone();
+            let name = raw.name.get_ref();
+            if columns.iter().any(|column| column.name == *name) {
                 return Err(located(
                     raw.name.span(),
-                    ContractProblem::DuplicateColumn(name),
+                    ContractProblem::DuplicateColumn(name.clone()),
                 ));
+            }
+            if raw.unique {
+                uniques.push(Unique {
+                    columns: vec![columns.len()],
+                    severity: raw.severity,
+                });
             }
             columns.push(raw.build()?);
         }
-        Ok(Contract { file, columns })
+        for raw in self.uniques {
+            uniques.push(raw.build(&columns)?);
+        }
+        let references = self
+            .references
+            .into_iter()
+            .map(|raw| raw.build(&columns))
+            .collect::<Result<_, _>>()?;
+        let rules = self
+            .rules
+            .into_iter()
+            .map(|raw| raw.build(&columns))
+            .collect::<Result<_, _>>()?;
+        Ok(Contract {
+            file,
+            columns,
+            uniques,
+            references,
+            rules,
+        })
     }
 }
 
@@ -202,6 +237,13 @@ impl RawColumn {
         Ok(Column {
             name: self.name.into_inner(),
             required: self.required,
+            severity: self.severity,
+            value_type: match self.kind {
+                TypeName::Text => ValueType::Text,
+                TypeName::Integer | TypeName::Decimal => ValueType::Number,
+                TypeName::Date => ValueType::Date,
+                TypeName::Datetime => ValueType::Datetime,
+            },
             kind,
         })
     }

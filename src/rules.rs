@@ -3,6 +3,7 @@ use crate::date::DateError;
 use crate::encoding::DecodeError;
 use crate::number::{NumberError, NumberFormat};
 use crate::report::Rule;
+use crate::row::Value;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Violation {
@@ -46,19 +47,37 @@ impl Violation {
 }
 
 impl Column {
-    pub fn check(&self, text: &str, numbers: &NumberFormat, mut found: impl FnMut(Violation)) {
+    pub fn check<'a>(
+        &self,
+        text: &'a str,
+        numbers: &NumberFormat,
+        mut found: impl FnMut(Violation),
+    ) -> Option<Value<'a>> {
         match &self.kind {
-            Kind::Text(rules) => rules.check(text, found),
+            Kind::Text(rules) => {
+                rules.check(text, found);
+                Some(Value::Text(text))
+            }
             Kind::Integer(bounds) => match numbers.parse_integer(text) {
-                Err(error) => found(Violation::NotANumber(error)),
-                Ok(number) if !bounds.contains(&number) => found(Violation::OutOfRange),
-                Ok(_) => {}
+                Err(error) => {
+                    found(Violation::NotANumber(error));
+                    None
+                }
+                Ok(number) => {
+                    if !bounds.contains(&number) {
+                        found(Violation::OutOfRange);
+                    }
+                    Some(Value::Number(number))
+                }
             },
             Kind::Decimal {
                 bounds,
                 max_decimals,
             } => match numbers.parse(text) {
-                Err(error) => found(Violation::NotANumber(error)),
+                Err(error) => {
+                    found(Violation::NotANumber(error));
+                    None
+                }
                 Ok(number) => {
                     if max_decimals.is_some_and(|limit| number.scale() > limit) {
                         found(Violation::TooManyDecimals(number.scale()));
@@ -66,12 +85,20 @@ impl Column {
                     if !bounds.contains(&number) {
                         found(Violation::OutOfRange);
                     }
+                    Some(Value::Number(number))
                 }
             },
             Kind::Date { pattern, bounds } => match pattern.read(text) {
-                Err(error) => found(Violation::NotADate(error)),
-                Ok(moment) if !bounds.contains(&moment) => found(Violation::OutOfRange),
-                Ok(_) => {}
+                Err(error) => {
+                    found(Violation::NotADate(error));
+                    None
+                }
+                Ok(moment) => {
+                    if !bounds.contains(&moment) {
+                        found(Violation::OutOfRange);
+                    }
+                    Some(Value::Moment(moment))
+                }
             },
         }
     }

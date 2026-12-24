@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use crate::contract::Severity;
 use crate::csv::OpenQuote;
 use crate::encoding::Encoding;
 use crate::layout::HeaderProblem;
@@ -18,6 +19,9 @@ pub enum Rule {
     Length,
     Pattern,
     OneOf,
+    Unique,
+    Reference,
+    Condition,
 }
 
 impl Rule {
@@ -33,6 +37,9 @@ impl Rule {
             Self::Length => "length",
             Self::Pattern => "pattern",
             Self::OneOf => "one-of",
+            Self::Unique => "unique",
+            Self::Reference => "reference",
+            Self::Condition => "condition",
         }
     }
 }
@@ -41,20 +48,30 @@ impl Rule {
 pub enum Subject {
     Rows,
     Column { name: String, position: usize },
+    Columns(Vec<String>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Sample {
     pub line: u64,
-    pub value: Option<String>,
+    pub values: Vec<String>,
     pub note: Option<String>,
 }
 
 impl Sample {
     pub(crate) fn of(line: u64, value: &str, note: Option<String>) -> Self {
+        Self::of_many(line, [value], note)
+    }
+
+    pub(crate) fn of_many<T: AsRef<str>>(
+        line: u64,
+        values: impl IntoIterator<Item = T>,
+        note: Option<String>,
+    ) -> Self {
+        let shortened = |value: T| value.as_ref().chars().take(MAX_KEPT_CHARS).collect();
         Self {
             line,
-            value: Some(value.chars().take(MAX_KEPT_CHARS).collect()),
+            values: values.into_iter().map(shortened).collect(),
             note,
         }
     }
@@ -64,6 +81,7 @@ impl Sample {
 pub struct Finding {
     pub subject: Subject,
     pub rule: Rule,
+    pub severity: Severity,
     pub expectation: String,
     pub count: u64,
     pub samples: Vec<Sample>,
@@ -109,21 +127,59 @@ pub struct Report {
 
 impl Report {
     pub fn passed(&self) -> bool {
-        self.problems() == 0
+        self.errors() == 0
     }
 
-    pub fn problems(&self) -> u64 {
-        let rows: u64 = self.findings.iter().map(|finding| finding.count).sum();
-        rows + self.header.len() as u64
+    pub fn errors(&self) -> u64 {
+        self.count(Severity::Error)
+            + self.header.len() as u64
             + u64::from(self.missing_rows.is_some())
             + u64::from(self.stop.is_some())
+    }
+
+    pub fn warnings(&self) -> u64 {
+        self.count(Severity::Warning)
+    }
+
+    fn count(&self, severity: Severity) -> u64 {
+        self.findings
+            .iter()
+            .filter(|finding| finding.severity == severity)
+            .map(|finding| finding.count)
+            .sum()
     }
 }
 
 #[derive(Debug, Default)]
-struct Tally {
+pub struct Tally {
     count: u64,
     samples: Vec<Sample>,
+}
+
+impl Tally {
+    pub fn add(&mut self, keep: usize, sample: impl FnOnce() -> Sample) {
+        self.count += 1;
+        if self.samples.len() < keep {
+            self.samples.push(sample());
+        }
+    }
+
+    pub fn into_finding(
+        self,
+        subject: Subject,
+        rule: Rule,
+        severity: Severity,
+        expectation: String,
+    ) -> Option<Finding> {
+        (self.count > 0).then_some(Finding {
+            subject,
+            rule,
+            severity,
+            expectation,
+            count: self.count,
+            samples: self.samples,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -147,29 +203,15 @@ impl Recorder {
     }
 
     pub fn add(&mut self, place: Place, rule: Rule, sample: impl FnOnce() -> Sample) {
-        let tally = self.tallies.entry((place, rule)).or_default();
-        tally.count += 1;
-        if tally.samples.len() < self.keep {
-            tally.samples.push(sample());
-        }
+        self.tallies
+            .entry((place, rule))
+            .or_default()
+            .add(self.keep, sample);
     }
 
-    pub fn into_findings(
-        self,
-        mut describe: impl FnMut(Place, Rule) -> (Subject, String),
-    ) -> Vec<Finding> {
+    pub fn into_tallies(self) -> impl Iterator<Item = (Place, Rule, Tally)> {
         self.tallies
             .into_iter()
-            .map(|((place, rule), tally)| {
-                let (subject, expectation) = describe(place, rule);
-                Finding {
-                    subject,
-                    rule,
-                    expectation,
-                    count: tally.count,
-                    samples: tally.samples,
-                }
-            })
-            .collect()
+            .map(|((place, rule), tally)| (place, rule, tally))
     }
 }

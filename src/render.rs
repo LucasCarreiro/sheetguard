@@ -1,25 +1,23 @@
 use std::io::{self, Write};
 
+use crate::contract::Severity;
 use crate::layout::HeaderProblem;
 use crate::report::{Finding, Report, Sample, Subject};
 
 const MAX_SHOWN_CHARS: usize = 48;
 
 pub fn render(out: &mut impl Write, file: &str, contract: &str, report: &Report) -> io::Result<()> {
-    let rows = counted(report.rows, "row", "rows");
-    if report.passed() {
-        writeln!(out, "PASS  {file}")?;
-        return writeln!(
-            out,
-            "      {rows} checked against {contract}{}",
-            skipped(report)
-        );
-    }
-    writeln!(out, "FAIL  {file}")?;
+    let verdict = match (report.errors(), report.warnings()) {
+        (0, 0) => "PASS",
+        (0, _) => "WARN",
+        _ => "FAIL",
+    };
+    writeln!(out, "{verdict}  {file}")?;
     writeln!(
         out,
-        "      {rows} checked against {contract}, {} found{}",
-        counted(report.problems(), "problem", "problems"),
+        "      {} checked against {contract}{}{}",
+        counted(report.rows, "row", "rows"),
+        problems(report),
         skipped(report)
     )?;
 
@@ -49,6 +47,10 @@ pub fn render(out: &mut impl Write, file: &str, contract: &str, report: &Report)
                 Subject::Column { name, position } => {
                     writeln!(out, "\n{} (column {position})", printable(name))?;
                 }
+                Subject::Columns(names) => {
+                    let names: Vec<String> = names.iter().map(|name| printable(name)).collect();
+                    writeln!(out, "\n{}", names.join(", "))?;
+                }
             }
         }
         previous = Some(&finding.subject);
@@ -59,10 +61,14 @@ pub fn render(out: &mut impl Write, file: &str, contract: &str, report: &Report)
 
 fn render_finding(out: &mut impl Write, finding: &Finding) -> io::Result<()> {
     let unit = match finding.subject {
-        Subject::Rows => counted(finding.count, "row", "rows"),
+        Subject::Rows | Subject::Columns(_) => counted(finding.count, "row", "rows"),
         Subject::Column { .. } => counted(finding.count, "cell", "cells"),
     };
-    writeln!(out, "  {}: {unit}", escaped(&finding.expectation))?;
+    let severity = match finding.severity {
+        Severity::Error => "",
+        Severity::Warning => "warning: ",
+    };
+    writeln!(out, "  {severity}{}: {unit}", escaped(&finding.expectation))?;
     let width = finding
         .samples
         .iter()
@@ -86,8 +92,14 @@ fn render_finding(out: &mut impl Write, finding: &Finding) -> io::Result<()> {
 
 fn describe_sample(sample: &Sample) -> String {
     let mut text = String::new();
-    if let Some(value) = sample.value.as_deref().filter(|value| !value.is_empty()) {
-        text.push_str(&format!("  \"{}\"", printable(value)));
+    if sample.values.iter().any(|value| !value.is_empty()) {
+        let quoted: Vec<String> = sample
+            .values
+            .iter()
+            .map(|value| format!("\"{}\"", printable(value)))
+            .collect();
+        text.push_str("  ");
+        text.push_str(&quoted.join(", "));
     }
     if let Some(note) = &sample.note {
         text.push_str("  ");
@@ -140,6 +152,17 @@ fn describe_header_problem(problem: &HeaderProblem) -> String {
             "{} is out of order in column {position}, expected first",
             printable(name)
         ),
+    }
+}
+
+fn problems(report: &Report) -> String {
+    let errors = counted(report.errors(), "error", "errors");
+    let warnings = counted(report.warnings(), "warning", "warnings");
+    match (report.errors(), report.warnings()) {
+        (0, 0) => String::new(),
+        (_, 0) => format!(", {errors} found"),
+        (0, _) => format!(", {warnings} found"),
+        _ => format!(", {errors} and {warnings} found"),
     }
 }
 

@@ -1,13 +1,19 @@
+mod across;
 mod source;
 
 use std::fmt;
+use std::path::{Path, PathBuf};
 
 use regex::Regex;
 use serde::Deserialize;
 
+use crate::condition::Condition;
 use crate::date::{DatePattern, Moment, PatternError};
 use crate::encoding::Encoding;
+use crate::layout::look_alike;
 use crate::number::{Decimal, NumberFormat};
+use crate::row::ValueType;
+use crate::syntax::ExpressionError;
 use source::{Located, RawContract};
 
 #[derive(Debug, thiserror::Error)]
@@ -66,6 +72,33 @@ pub enum ContractProblem {
     Pattern { column: String, problem: String },
     #[error("column `{0}`: `one_of` is empty")]
     NothingAllowed(String),
+    #[error(transparent)]
+    UnknownColumn(#[from] UnknownColumn),
+    #[error("column `{0}` is listed twice")]
+    RepeatedColumn(String),
+    #[error("`{0}` is empty")]
+    Blank(&'static str),
+    #[error("`columns` and `key` must list the same number of columns")]
+    KeyLength,
+    #[error("`{option}`: {error}")]
+    Expression {
+        option: &'static str,
+        error: ExpressionError,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("there is no column `{name}`{}", suggestion(.lookalike))]
+pub struct UnknownColumn {
+    pub name: String,
+    pub lookalike: Option<String>,
+}
+
+fn suggestion(lookalike: &Option<String>) -> String {
+    match lookalike {
+        Some(name) => format!(", did you mean `{name}`?"),
+        None => String::new(),
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -106,10 +139,21 @@ pub enum ExtraColumns {
     Allow,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Severity {
+    #[default]
+    Error,
+    Warning,
+}
+
 #[derive(Debug, Clone)]
 pub struct Contract {
     pub(crate) file: FileRules,
     pub(crate) columns: Vec<Column>,
+    pub(crate) uniques: Vec<Unique>,
+    pub(crate) references: Vec<Reference>,
+    pub(crate) rules: Vec<RowRule>,
 }
 
 #[derive(Debug, Clone)]
@@ -127,7 +171,54 @@ pub(crate) struct FileRules {
 pub(crate) struct Column {
     pub name: String,
     pub required: bool,
+    pub severity: Severity,
+    pub value_type: ValueType,
     pub kind: Kind,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct Unique {
+    pub columns: Vec<usize>,
+    pub severity: Severity,
+}
+
+#[derive(Debug, Clone)]
+pub struct Reference {
+    pub(crate) name: String,
+    pub(crate) contract: PathBuf,
+    pub(crate) file: Option<PathBuf>,
+    pub(crate) columns: Vec<usize>,
+    pub(crate) key: Vec<KeyPart>,
+    pub(crate) severity: Severity,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct KeyPart {
+    pub name: String,
+    pub value_type: ValueType,
+}
+
+impl Reference {
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn contract(&self) -> &Path {
+        &self.contract
+    }
+
+    pub fn file(&self) -> Option<&Path> {
+        self.file.as_deref()
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct RowRule {
+    pub check: Condition,
+    pub when: Option<Condition>,
+    pub message: Option<String>,
+    pub columns: Vec<usize>,
+    pub severity: Severity,
 }
 
 #[derive(Debug, Clone)]
@@ -203,6 +294,23 @@ impl Contract {
                 problem,
             })
     }
+
+    pub fn references(&self) -> &[Reference] {
+        &self.references
+    }
+}
+
+pub(crate) fn find_column(columns: &[Column], name: &str) -> Result<usize, UnknownColumn> {
+    columns
+        .iter()
+        .position(|column| column.name == name)
+        .ok_or_else(|| UnknownColumn {
+            name: name.to_owned(),
+            lookalike: columns
+                .iter()
+                .find(|column| look_alike(name, &column.name))
+                .map(|column| column.name.clone()),
+        })
 }
 
 #[cfg(test)]

@@ -32,6 +32,28 @@ impl Part {
     ];
 }
 
+const ISO_DATE: [Part; 5] = [
+    Part::Year,
+    Part::Literal('-'),
+    Part::Month,
+    Part::Literal('-'),
+    Part::Day,
+];
+
+const ISO_DATETIME: [Part; 11] = [
+    Part::Year,
+    Part::Literal('-'),
+    Part::Month,
+    Part::Literal('-'),
+    Part::Day,
+    Part::Literal('T'),
+    Part::Hour,
+    Part::Literal(':'),
+    Part::Minute,
+    Part::Literal(':'),
+    Part::Second,
+];
+
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum PatternError {
     #[error("`{0}` is not a date part; use YYYY, MM, DD, hh, mm and ss")]
@@ -141,29 +163,59 @@ impl DatePattern {
     }
 
     pub fn read(&self, text: &str) -> Result<Moment, DateError> {
-        let mut moment = Moment::default();
-        let mut rest = text;
-        for part in &self.parts {
-            match part {
-                Part::Literal(expected) => {
-                    rest = rest.strip_prefix(*expected).ok_or(DateError::Layout)?;
-                }
-                Part::Year => moment.year = take_number(&mut rest, 4)?,
-                Part::Month => moment.month = take_pair(&mut rest)?,
-                Part::Day => moment.day = take_pair(&mut rest)?,
-                Part::Hour => moment.hour = take_pair(&mut rest)?,
-                Part::Minute => moment.minute = take_pair(&mut rest)?,
-                Part::Second => moment.second = take_pair(&mut rest)?,
-            }
-        }
-        if !rest.is_empty() {
-            return Err(DateError::Layout);
-        }
-        moment.validate()
+        read_parts(&self.parts, text)
     }
 }
 
+fn read_parts(parts: &[Part], text: &str) -> Result<Moment, DateError> {
+    let mut moment = Moment::default();
+    let mut rest = text;
+    for part in parts {
+        match part {
+            Part::Literal(expected) => {
+                rest = rest.strip_prefix(*expected).ok_or(DateError::Layout)?;
+            }
+            Part::Year => moment.year = take_number(&mut rest, 4)?,
+            Part::Month => moment.month = take_pair(&mut rest)?,
+            Part::Day => moment.day = take_pair(&mut rest)?,
+            Part::Hour => moment.hour = take_pair(&mut rest)?,
+            Part::Minute => moment.minute = take_pair(&mut rest)?,
+            Part::Second => moment.second = take_pair(&mut rest)?,
+        }
+    }
+    if !rest.is_empty() {
+        return Err(DateError::Layout);
+    }
+    moment.validate()
+}
+
 impl Moment {
+    pub fn iso_date(text: &str) -> Result<Self, DateError> {
+        read_parts(&ISO_DATE, text)
+    }
+
+    pub fn iso_datetime(text: &str) -> Result<Self, DateError> {
+        read_parts(&ISO_DATETIME, text)
+    }
+
+    pub fn date(self) -> Self {
+        Self {
+            hour: 0,
+            minute: 0,
+            second: 0,
+            ..self
+        }
+    }
+
+    pub fn day_number(self) -> i64 {
+        let years = i64::from(self.year);
+        let leap_days = leap_years_before(self.year);
+        let months: i64 = (1..self.month)
+            .map(|month| i64::from(days_in_month(self.year, month)))
+            .sum();
+        years * 365 + leap_days + months + i64::from(self.day)
+    }
+
     fn validate(self) -> Result<Self, DateError> {
         let Self {
             year, month, day, ..
@@ -186,13 +238,20 @@ impl Moment {
 
 fn days_in_month(year: u16, month: u8) -> u8 {
     match month {
-        2 if year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400)) => {
-            29
-        }
+        2 if is_leap(year) => 29,
         2 => 28,
         4 | 6 | 9 | 11 => 30,
         _ => 31,
     }
+}
+
+fn is_leap(year: u16) -> bool {
+    year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400))
+}
+
+fn leap_years_before(year: u16) -> i64 {
+    let multiples = |step: u16| i64::from(year.div_ceil(step));
+    multiples(4) - multiples(100) + multiples(400)
 }
 
 fn take_number(rest: &mut &str, length: usize) -> Result<u16, DateError> {
@@ -277,6 +336,21 @@ mod tests {
                 "{text}"
             );
         }
+    }
+
+    #[test]
+    fn numbers_days_without_gaps() {
+        let mut expected = moment(0, 1, 1).day_number();
+        for year in 0..=2_401 {
+            for month in 1..=12 {
+                for day in 1..=days_in_month(year, month) {
+                    assert_eq!(moment(year, month, day).day_number(), expected);
+                    expected += 1;
+                }
+            }
+        }
+        let days = moment(2026, 12, 24).day_number() - moment(2024, 2, 28).day_number();
+        assert_eq!(days, 1_030);
     }
 
     #[test]
