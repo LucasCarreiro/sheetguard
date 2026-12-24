@@ -1,0 +1,73 @@
+[[column]]
+name = "order_id"
+type = "text"
+pattern = 'SO-\d{4}'
+
+[[column]]
+name = "item"
+type = "integer"
+min = 1
+
+[[column]]
+name = "store"
+type = "integer"
+
+[[column]]
+name = "status"
+type = "text"
+one_of = ["open", "delivered", "returned"]
+
+[[column]]
+name = "ordered_on"
+type = "date"
+format = "YYYY-MM-DD"
+
+[[column]]
+name = "delivered_on"
+type = "date"
+format = "YYYY-MM-DD"
+required = false
+
+[[column]]
+name = "quantity"
+type = "integer"
+min = 1
+
+[[column]]
+name = "unit_price"
+type = "decimal"
+
+[[column]]
+name = "total"
+type = "decimal"
+
+[[column]]
+name = "reason"
+type = "text"
+required = false
+
+[[unique]]
+columns = ["order_id", "item"]
+
+[[reference]]
+name = "stores"
+columns = ["store"]
+key = ["store_id"]
+file = "stores.csv"
+contract = "stores.toml"
+
+[[rule]]
+check = "delivered_on >= ordered_on"
+message = "delivered before it was ordered"
+
+[[rule]]
+check = "abs(total - quantity * unit_price) <= 0.01"
+
+[[rule]]
+when = "status = 'returned'"
+check = "reason is not empty"
+
+[[rule]]
+check = "delivered_on - ordered_on <= 30"
+message = "took more than 30 days to arrive"
+severity = "warning"

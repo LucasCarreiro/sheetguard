@@ -63,9 +63,64 @@ If the header has none of the expected columns, the check tries the other common
 
 It is reported once and its cells are skipped. After a missing or extra delimiter every following cell is in the wrong place, and checking them would only add noise.
 
+### Conditions as a small typed language
+
+Rules such as "delivered after it was ordered" or "the total matches quantity times price" could be a list of ready-made checks (`greater_than`, `product_of`, `required_if`). Each one would need its own options, and the first unusual rule would not fit. A condition written as text covers them all and reads like the sentence people use to describe the rule.
+
+Embedding an existing language was the other alternative. SQL expressions or a scripting engine bring their own number types, and floating point would undo the exact decimals used everywhere else. The language here is small enough to describe in five lines and works in three steps:
+
+1. **Parsing** turns the text into a tree. `(` can open a calculation or a condition, so the parser does not try to tell them apart and leaves it to the next step.
+2. **Type checking** turns the tree into separate structures for numbers, dates, text and truth values. A date cannot end up where a number is expected because that value cannot be built. Mistakes are reported with their line in the contract and their position in the condition.
+3. **Evaluation** runs once per row on cells that were already read, so nothing is parsed twice.
+
+Some things were left out on purpose:
+
+- **Division**, since most quotients have no exact decimal form.
+- **Rounding**, since systems disagree on where 0.125 goes. `abs(total - quantity * unit_price) <= 0.01` says how much difference is acceptable.
+- **Order between texts**, where `"10" < "9"` is true. It is nearly always a number or a date declared with the wrong type.
+- **Dates compared with dates that have a time.** `packed <= due` would be false for anything packed during the day it was due. `date(packed) <= due` states the intention.
+
+A result with more than 38 digits is reported as a failure of the rule. Letting the row pass would hide it.
+
+A condition can have at most 256 words and symbols. This also limits how deep the parser and the evaluator can recurse.
+
+### Empty and unreadable cells
+
+An empty cell makes a comparison undecided, not false, and `and`, `or` and `not` follow the three-valued logic of SQL. A rule fails a row only when its condition is false, and `when` selects a row only when it is true. This is how `CHECK` constraints behave, so a rule can move between a contract and a table definition without changing its meaning.
+
+A cell that could not be read, or that is empty but required, has already been reported. Every rule and key that depends on it skips the row, so one bad cell still gives one message.
+
+### Keys as fingerprints
+
+To find a repeated value, every key seen so far has to be remembered. Three ways were considered:
+
+- **Keep the keys.** Exact, but the memory depends on the length of the text.
+- **Read the file twice**, with a compact filter in the first pass. Impossible for standard input.
+- **Keep a fingerprint of each key.** This is what sheetguard does.
+
+A fingerprint is 128 bits, from two independent SipHash functions with random seeds. Two different keys with the same fingerprint would be reported as a repetition that does not exist. With a billion distinct keys the chance of that happening anywhere in the file is below 1 in 10^20, and the random seeds prevent anyone from preparing a file that causes it. In exchange, each key takes the same space whatever its length, plus the line where it first appeared.
+
+Before hashing, a key is written in a form that depends only on its meaning. `7`, `7.0` and `+07` give the same bytes, and each text is preceded by its length so that `ab, c` and `a, bc` stay different.
+
+### The other file must be sound
+
+A reference is only as good as the file behind it. If a row of the list of stores is unreadable, every sale of that store would be reported as wrong, and the person who gets the report would look for the problem in the wrong file. So the other file is checked against its own contract, and any error there stops the run with status 2. Warnings do not.
+
+The types of both keys are compared before reading anything. Text `"007"` and number `7` never match, and a report full of missing values would be a poor way to say so.
+
+References inside the contract of the other file are not followed. Cycles are therefore harmless, and a file can refer to itself, as in a list of employees with their managers.
+
+### Severity
+
+A warning is listed but does not change the exit status. `severity` belongs to a whole column instead of each of its options. Mixing both in one column usually means a second, softer limit, and a `[[rule]]` covers that: `min = 1` stays an error in the column and `check = "quantity <= 1000"` is a warning in a rule. Problems of structure, such as a missing column or a row of the wrong width, are always errors because the rest of the check depends on them.
+
+`--strict` turns warnings into errors before counting, so the report and the exit status cannot disagree.
+
 ### Bounded memory
 
 Failures are grouped by column and rule. Each group keeps a counter and the first few samples, cut at 200 characters, so a file where every row is wrong takes the same memory as a valid one. The reason of a failure is turned into text only for the samples that are kept.
+
+Keys are the exception. Memory grows with the number of distinct keys, not with the size of the file.
 
 ### Contract format
 
@@ -75,12 +130,10 @@ Options that do not fit the type of a column are refused with the line where the
 
 ### Exit status
 
-A file that breaks the contract (1) and a check that could not run (2) are different problems for whoever is on call, so a scheduler can tell them apart. A read error in the middle of a file is never reported as a verdict.
+A file that breaks the contract (1) and a check that could not run or had no sound reference (2) are different problems for whoever is on call, so a scheduler can tell them apart. A read error in the middle of a file is never reported as a verdict.
 
 ## Not covered yet
 
-- Rules across columns, uniqueness and references between files
-- Severity levels
 - Parquet
 - Writing a contract from a known good file
 - Machine-readable output

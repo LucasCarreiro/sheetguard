@@ -8,3 +8,7 @@
 - TOML contracts with text, integer, decimal, date and datetime columns, required values, ranges, lengths, patterns and allowed values.
 - Declared delimiter, encoding (UTF-8 or Windows-1252), decimal and thousands separators, null markers and minimum row count.
 - Header check that tells missing, renamed, repeated, unexpected and moved columns apart.
+- `[[rule]]`: conditions across the columns of a row, with exact arithmetic, dates, `when` and a message. Types are checked when the contract is read.
+- `unique` on a column and `[[unique]]` for combinations of columns, with the line where the value was first seen.
+- `[[reference]]`: values that must exist in another file, which is checked against its own contract first. `--reference NAME=FILE` chooses the file.
+- `severity = "warning"` on columns and rules, and `--strict` to treat warnings as errors.

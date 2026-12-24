@@ -1,0 +1,8 @@
+[[column]]
+name = "store_id"
+type = "integer"
+unique = true
+
+[[column]]
+name = "city"
+type = "text"

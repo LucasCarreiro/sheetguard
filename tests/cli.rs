@@ -7,6 +7,8 @@ use std::process::{Command, Output, Stdio};
 const CONTRACT: &str = "examples/sales.toml";
 const GOOD: &str = "examples/sales_ok.csv";
 const BROKEN: &str = "examples/sales_broken.csv";
+const ORDERS_CONTRACT: &str = "examples/orders.toml";
+const ORDERS: &str = "examples/orders.csv";
 
 fn sheetguard(args: &[&str]) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_sheetguard"));
@@ -106,20 +108,116 @@ fn keeps_the_verdict_when_nobody_reads_the_output() {
 }
 
 #[test]
+fn reads_a_reference_next_to_the_contract_or_from_the_command_line() {
+    let output = run(&["check", "-c", ORDERS_CONTRACT, ORDERS]);
+    assert!(stdout(&output).contains("not found in stores (store_id): 1 cell"));
+
+    let stores = temporary("more_stores.csv", "store_id,city\n7,A\n12,B\n31,C\n99,D\n");
+    let given = format!("stores={stores}");
+    let output = run(&[
+        "check",
+        "-c",
+        ORDERS_CONTRACT,
+        "--reference",
+        &given,
+        ORDERS,
+    ]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(!stdout(&output).contains("not found in stores"));
+}
+
+#[test]
+fn does_not_judge_a_file_without_a_usable_reference() {
+    let broken = temporary("broken_stores.csv", "store_id,city\n7,A\n7,B\n");
+    let broken = format!("stores={broken}");
+    for (references, expected) in [
+        (vec!["stores=absent.csv"], "error: absent.csv: "),
+        (
+            vec!["shops=examples/stores.csv"],
+            "error: the contract has no reference called `shops`",
+        ),
+        (
+            vec!["stores=a.csv", "stores=b.csv"],
+            "error: reference `stores` was given more than one file",
+        ),
+        (vec![&broken], "cannot be used as reference `stores`"),
+        (vec!["stores.csv"], "expected NAME=FILE"),
+    ] {
+        let mut args = vec!["check", "-c", ORDERS_CONTRACT, ORDERS];
+        for reference in &references {
+            args.extend(["--reference", reference]);
+        }
+        let output = run(&args);
+        assert_eq!(output.status.code(), Some(2), "{references:?}");
+        assert_eq!(stdout(&output), "", "{references:?}");
+        let error = stderr(&output);
+        assert!(error.contains(expected), "{error}");
+    }
+}
+
+#[test]
+fn asks_for_the_file_of_a_reference_that_has_none() {
+    let contract = std::fs::read_to_string(ORDERS_CONTRACT)
+        .unwrap()
+        .replace("file = \"stores.csv\"\n", "");
+    let contract = temporary("orders_without_file.toml", &contract);
+    let output = run(&["check", "-c", &contract, ORDERS]);
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(
+        stderr(&output),
+        "error: reference `stores` has no file, add --reference stores=FILE\n"
+    );
+}
+
+#[test]
+fn strict_turns_warnings_into_failures() {
+    let contract = temporary(
+        "warning.toml",
+        "[[column]]\nname = \"id\"\ntype = \"integer\"\nmax = 9\nseverity = \"warning\"\n",
+    );
+    let file = temporary("warning.csv", "id\n10\n");
+    let output = run(&["check", "-c", &contract, &file]);
+    assert_eq!(output.status.code(), Some(0));
+    let text = stdout(&output);
+    assert!(text.starts_with("WARN  "), "{text}");
+    assert!(text.contains(", 1 warning found\n"), "{text}");
+    assert!(
+        text.contains("  warning: out of range, expected at most 9: 1 cell\n"),
+        "{text}"
+    );
+
+    let output = run(&["check", "--strict", "-c", &contract, &file]);
+    assert_eq!(output.status.code(), Some(1));
+    let text = stdout(&output);
+    assert!(
+        text.starts_with("FAIL  ") && !text.contains("warning:"),
+        "{text}"
+    );
+}
+
+#[test]
 fn the_readme_shows_real_output() {
     let readme = std::fs::read_to_string("README.md").unwrap();
-    for file in [GOOD, BROKEN] {
-        let command = format!("sheetguard check --contract {CONTRACT} {file}");
-        let output = run(&["check", "--contract", CONTRACT, file]);
+    for (contract, file) in [
+        (CONTRACT, GOOD),
+        (CONTRACT, BROKEN),
+        (ORDERS_CONTRACT, ORDERS),
+    ] {
+        let command = format!("sheetguard check --contract {contract} {file}");
+        let output = run(&["check", "--contract", contract, file]);
         let shown = format!("$ {command}\n{}", stdout(&output));
         assert!(
             readme.contains(&shown),
             "README.md should contain:\n{shown}"
         );
     }
-    let contract = std::fs::read_to_string(CONTRACT).unwrap();
+    let sales = std::fs::read_to_string(CONTRACT).unwrap();
+    assert!(readme.contains(&sales), "README.md should show {CONTRACT}");
+
+    let orders = std::fs::read_to_string(ORDERS_CONTRACT).unwrap();
+    let (_, across) = orders.split_once("[[unique]]").unwrap();
     assert!(
-        readme.contains(&contract),
-        "README.md should show {CONTRACT}"
+        readme.contains(&format!("[[unique]]{across}")),
+        "README.md should show the end of {ORDERS_CONTRACT}"
     );
 }
