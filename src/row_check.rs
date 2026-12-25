@@ -1,9 +1,8 @@
 use crate::contract::{Contract, Reference, RowRule, Severity};
-use crate::csv::Record;
 use crate::keys::{KeySet, SeenKeys, write_key};
 use crate::layout::Binding;
 use crate::number::Overflow;
-use crate::report::{Rule, Tally};
+use crate::report::{Location, Rule, Tally};
 use crate::row::Row;
 
 #[derive(Debug)]
@@ -24,7 +23,7 @@ enum Test<'a> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Failure {
-    Repeated { first_line: u64 },
+    Repeated { first: Location },
     NotFound,
     RuleBroken,
     NotComputable(Overflow),
@@ -33,7 +32,7 @@ pub enum Failure {
 impl Failure {
     pub fn note(self) -> Option<String> {
         match self {
-            Self::Repeated { first_line } => Some(format!("first seen in line {first_line}")),
+            Self::Repeated { first } => Some(format!("first seen in {first}")),
             Self::NotComputable(overflow) => Some(overflow.to_string()),
             Self::NotFound | Self::RuleBroken => None,
         }
@@ -77,19 +76,21 @@ impl<'a> RowCheck<'a> {
             .collect()
     }
 
-    pub fn line(&self, record: &Record) -> u64 {
+    pub fn only_field(&self) -> Option<usize> {
         match self.fields.as_slice() {
-            [field] => record.line(*field),
-            _ => record.first_line(),
+            [field] => Some(*field),
+            _ => None,
         }
     }
 
-    pub fn failure(&mut self, row: &Row, line: u64, key: &mut Vec<u8>) -> Option<Failure> {
+    pub fn failure(&mut self, row: &Row, location: Location, key: &mut Vec<u8>) -> Option<Failure> {
         match &mut self.test {
             Test::Unique(seen) => {
                 write_key(row, self.columns, key)?;
-                seen.first_line(key, line)
-                    .map(|first_line| Failure::Repeated { first_line })
+                let number = seen.first_position(key, location.number)?;
+                Some(Failure::Repeated {
+                    first: Location { number, ..location },
+                })
             }
             Test::Reference(_, keys) => {
                 write_key(row, self.columns, key)?;

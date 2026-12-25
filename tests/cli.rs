@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used)]
 
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 
@@ -9,6 +9,8 @@ const GOOD: &str = "examples/sales_ok.csv";
 const BROKEN: &str = "examples/sales_broken.csv";
 const ORDERS_CONTRACT: &str = "examples/orders.toml";
 const ORDERS: &str = "examples/orders.csv";
+const STOCK_CONTRACT: &str = "examples/stock.toml";
+const STOCK: &str = "examples/stock.parquet";
 
 fn sheetguard(args: &[&str]) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_sheetguard"));
@@ -71,18 +73,46 @@ fn a_mistake_in_the_contract_is_shown_with_its_line() {
     );
 }
 
-#[test]
-fn reads_standard_input() {
-    let mut child = sheetguard(&["check", "-c", CONTRACT, "-"])
+fn run_with_input(args: &[&str], input: &str) -> Output {
+    let mut child = sheetguard(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let input = std::fs::read(GOOD).unwrap();
-    child.stdin.take().unwrap().write_all(&input).unwrap();
-    let output = child.wait_with_output().unwrap();
+    let input = std::fs::read(input).unwrap();
+    let written = child.stdin.take().unwrap().write_all(&input);
+    if let Err(error) = written {
+        assert_eq!(error.kind(), ErrorKind::BrokenPipe);
+    }
+    child.wait_with_output().unwrap()
+}
+
+#[test]
+fn reads_csv_from_standard_input() {
+    let output = run_with_input(&["check", "-c", CONTRACT, "-"], GOOD);
     assert_eq!(output.status.code(), Some(0));
     assert!(stdout(&output).starts_with("PASS  standard input\n"));
+}
+
+#[test]
+fn asks_for_a_file_when_parquet_comes_from_standard_input() {
+    let output = run_with_input(&["check", "-c", STOCK_CONTRACT, "-"], STOCK);
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(
+        stderr(&output),
+        "error: standard input: Parquet is read from the end, so it needs a file and not a stream\n"
+    );
+}
+
+#[test]
+fn recognizes_parquet_by_content_and_not_by_name() {
+    let renamed = temporary("renamed.csv", "");
+    std::fs::copy(STOCK, &renamed).unwrap();
+    let output = run(&["check", "-c", STOCK_CONTRACT, &renamed]);
+    let expected = stdout(&run(&["check", "-c", STOCK_CONTRACT, STOCK]));
+    assert_eq!(stdout(&output), expected.replace(STOCK, &renamed));
+    assert_eq!(output.status.code(), Some(1));
 }
 
 #[test]

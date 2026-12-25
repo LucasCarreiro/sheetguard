@@ -1,9 +1,10 @@
-use crate::contract::{ColumnOrder, Contract, ExtraColumns};
+use crate::contract::{ColumnOrder, Contract, ExtraColumns, TypeName};
+use crate::table::StoredType;
 
 const OTHER_DELIMITERS: [char; 4] = [',', ';', '\t', '|'];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum HeaderProblem {
+pub enum ColumnProblem {
     Missing {
         name: String,
         lookalike: Option<Lookalike>,
@@ -22,6 +23,12 @@ pub enum HeaderProblem {
         position: usize,
         after: Option<String>,
     },
+    OtherType {
+        name: String,
+        position: usize,
+        found: StoredType,
+        expected: TypeName,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,7 +46,7 @@ pub struct Binding {
 #[derive(Debug)]
 pub struct Layout {
     pub bindings: Vec<Binding>,
-    pub problems: Vec<HeaderProblem>,
+    pub problems: Vec<ColumnProblem>,
 }
 
 impl Layout {
@@ -58,7 +65,7 @@ impl Layout {
             let declared = contract.columns.iter().any(|column| column.name == *name);
             match find(name) {
                 Some(first) if declared && first != field => {
-                    repeated.push(HeaderProblem::Repeated {
+                    repeated.push(ColumnProblem::Repeated {
                         name: name.clone(),
                         first: first + 1,
                         position: field + 1,
@@ -80,14 +87,14 @@ impl Layout {
                         name: header[field].clone(),
                         position: field + 1,
                     });
-                problems.push(HeaderProblem::Missing {
+                problems.push(ColumnProblem::Missing {
                     name: column.name.clone(),
                     lookalike,
                 });
             }
         }
         if contract.file.extra_columns == ExtraColumns::Reject {
-            problems.extend(strangers.iter().map(|&field| HeaderProblem::Unexpected {
+            problems.extend(strangers.iter().map(|&field| ColumnProblem::Unexpected {
                 name: header[field].clone(),
                 position: field + 1,
             }));
@@ -100,7 +107,7 @@ impl Layout {
     }
 }
 
-fn moved_columns(bindings: &[Binding], contract: &Contract) -> Vec<HeaderProblem> {
+fn moved_columns(bindings: &[Binding], contract: &Contract) -> Vec<ColumnProblem> {
     let fields: Vec<usize> = bindings.iter().map(|binding| binding.field).collect();
     let in_place = longest_increasing(&fields);
     let name = |binding: &Binding| contract.columns[binding.column].name.clone();
@@ -108,7 +115,7 @@ fn moved_columns(bindings: &[Binding], contract: &Contract) -> Vec<HeaderProblem
         .iter()
         .enumerate()
         .filter(|(index, _)| !in_place.contains(index))
-        .map(|(index, binding)| HeaderProblem::Moved {
+        .map(|(index, binding)| ColumnProblem::Moved {
             name: name(binding),
             position: binding.field + 1,
             after: index
@@ -197,7 +204,7 @@ mod tests {
         names.iter().map(|name| name.to_string()).collect()
     }
 
-    fn problems(file: &str, expected: &[&str], found: &[&str]) -> Vec<HeaderProblem> {
+    fn problems(file: &str, expected: &[&str], found: &[&str]) -> Vec<ColumnProblem> {
         Layout::resolve(&header(found), &contract(file, expected)).problems
     }
 
@@ -215,18 +222,18 @@ mod tests {
                 &["store", "Unit Price", "channel"]
             ),
             [
-                HeaderProblem::Missing {
+                ColumnProblem::Missing {
                     name: "unit_price".into(),
                     lookalike: Some(Lookalike {
                         name: "Unit Price".into(),
                         position: 2
                     }),
                 },
-                HeaderProblem::Missing {
+                ColumnProblem::Missing {
                     name: "sold_on".into(),
                     lookalike: None
                 },
-                HeaderProblem::Unexpected {
+                ColumnProblem::Unexpected {
                     name: "channel".into(),
                     position: 3
                 },
@@ -238,7 +245,7 @@ mod tests {
     fn blames_only_the_column_that_moved() {
         assert_eq!(
             problems("", &["a", "b", "c", "d", "e"], &["a", "c", "d", "e", "b"]),
-            [HeaderProblem::Moved {
+            [ColumnProblem::Moved {
                 name: "b".into(),
                 position: 5,
                 after: Some("a".into())
@@ -246,7 +253,7 @@ mod tests {
         );
         assert_eq!(
             problems("", &["a", "b", "c", "d"], &["b", "c", "d", "a"]),
-            [HeaderProblem::Moved {
+            [ColumnProblem::Moved {
                 name: "a".into(),
                 position: 4,
                 after: None
@@ -258,7 +265,7 @@ mod tests {
     fn keeps_an_extra_column_from_looking_like_a_reordering() {
         assert_eq!(
             problems("", &["a", "b", "c"], &["a", "new", "b", "c"]),
-            [HeaderProblem::Unexpected {
+            [ColumnProblem::Unexpected {
                 name: "new".into(),
                 position: 2
             }]
@@ -276,7 +283,7 @@ mod tests {
         let layout = Layout::resolve(&header(&["a", "b", "a"]), &contract("", &["a", "b"]));
         assert_eq!(
             layout.problems,
-            [HeaderProblem::Repeated {
+            [ColumnProblem::Repeated {
                 name: "a".into(),
                 first: 1,
                 position: 3

@@ -47,59 +47,45 @@ impl Violation {
 }
 
 impl Column {
-    pub fn check<'a>(
-        &self,
-        text: &'a str,
-        numbers: &NumberFormat,
-        mut found: impl FnMut(Violation),
-    ) -> Option<Value<'a>> {
+    pub fn read<'a>(&self, text: &'a str, numbers: &NumberFormat) -> Result<Value<'a>, Violation> {
         match &self.kind {
-            Kind::Text(rules) => {
-                rules.check(text, found);
-                Some(Value::Text(text))
+            Kind::Text(_) => Ok(Value::Text(text)),
+            Kind::Integer(_) => numbers
+                .parse_integer(text)
+                .map(Value::Number)
+                .map_err(Violation::NotANumber),
+            Kind::Decimal { .. } => numbers
+                .parse(text)
+                .map(Value::Number)
+                .map_err(Violation::NotANumber),
+            Kind::Date { pattern, .. } => pattern
+                .read(text)
+                .map(Value::Moment)
+                .map_err(Violation::NotADate),
+        }
+    }
+
+    pub fn check(&self, value: Value<'_>, mut found: impl FnMut(Violation)) {
+        let in_range = match (&self.kind, value) {
+            (Kind::Text(rules), Value::Text(text)) => return rules.check(text, found),
+            (Kind::Integer(bounds), Value::Number(number)) => bounds.contains(&number),
+            (
+                Kind::Decimal {
+                    bounds,
+                    max_decimals,
+                },
+                Value::Number(number),
+            ) => {
+                if max_decimals.is_some_and(|limit| number.scale() > limit) {
+                    found(Violation::TooManyDecimals(number.scale()));
+                }
+                bounds.contains(&number)
             }
-            Kind::Integer(bounds) => match numbers.parse_integer(text) {
-                Err(error) => {
-                    found(Violation::NotANumber(error));
-                    None
-                }
-                Ok(number) => {
-                    if !bounds.contains(&number) {
-                        found(Violation::OutOfRange);
-                    }
-                    Some(Value::Number(number))
-                }
-            },
-            Kind::Decimal {
-                bounds,
-                max_decimals,
-            } => match numbers.parse(text) {
-                Err(error) => {
-                    found(Violation::NotANumber(error));
-                    None
-                }
-                Ok(number) => {
-                    if max_decimals.is_some_and(|limit| number.scale() > limit) {
-                        found(Violation::TooManyDecimals(number.scale()));
-                    }
-                    if !bounds.contains(&number) {
-                        found(Violation::OutOfRange);
-                    }
-                    Some(Value::Number(number))
-                }
-            },
-            Kind::Date { pattern, bounds } => match pattern.read(text) {
-                Err(error) => {
-                    found(Violation::NotADate(error));
-                    None
-                }
-                Ok(moment) => {
-                    if !bounds.contains(&moment) {
-                        found(Violation::OutOfRange);
-                    }
-                    Some(Value::Moment(moment))
-                }
-            },
+            (Kind::Date { bounds, .. }, Value::Moment(moment)) => bounds.contains(&moment),
+            _ => true,
+        };
+        if !in_range {
+            found(Violation::OutOfRange);
         }
     }
 

@@ -15,6 +15,11 @@ impl Decimal {
         self.scale
     }
 
+    pub fn from_units(units: i128, scale: u32) -> Option<Self> {
+        let fits = scale <= MAX_DIGITS && units.unsigned_abs() < UNITS_LIMIT.unsigned_abs();
+        fits.then_some(Self { units, scale })
+    }
+
     pub fn key(&self) -> (i128, u32) {
         let shortest = self.without_trailing_zeros();
         (shortest.units, shortest.scale)
@@ -71,7 +76,7 @@ impl Decimal {
             .ok_or(Overflow)
     }
 
-    fn without_trailing_zeros(mut self) -> Self {
+    pub fn without_trailing_zeros(mut self) -> Self {
         while self.scale > 0 && self.units % 10 == 0 {
             self.units /= 10;
             self.scale -= 1;
@@ -159,6 +164,8 @@ pub enum NumberError {
     TooManyDigits,
     #[error("has a decimal part")]
     DecimalPart,
+    #[error("not a finite number")]
+    NotFinite,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -404,6 +411,19 @@ mod tests {
             Err(NumberError::TooManyDigits)
         );
         assert_eq!(plain(&"0".repeat(60)), Decimal::from(0));
+    }
+
+    #[test]
+    fn accepts_units_and_scale_within_38_digits() {
+        let largest = 10i128.pow(38) - 1;
+        assert_eq!(Decimal::from_units(-largest, 0).unwrap().scale(), 0);
+        assert_eq!(Decimal::from_units(5, 38).unwrap().scale(), 38);
+        for (units, scale) in [(largest + 1, 0), (i128::MIN, 0), (1, 39)] {
+            assert!(
+                Decimal::from_units(units, scale).is_none(),
+                "{units} {scale}"
+            );
+        }
     }
 
     #[test]

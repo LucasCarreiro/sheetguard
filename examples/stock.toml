@@ -1,0 +1,31 @@
+[[column]]
+name = "store"
+type = "integer"
+
+[[column]]
+name = "sku"
+type = "text"
+pattern = '[A-Z]{3}-\d{2}'
+
+[[column]]
+name = "barcode"
+type = "text"
+pattern = '\d{12}'
+
+[[column]]
+name = "counted_on"
+type = "date"
+format = "YYYY-MM-DD"
+
+[[column]]
+name = "units"
+type = "integer"
+min = 0
+
+[[column]]
+name = "unit_cost"
+type = "decimal"
+max_decimals = 2
+
+[[unique]]
+columns = ["store", "sku"]

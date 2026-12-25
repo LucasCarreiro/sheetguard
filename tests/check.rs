@@ -5,8 +5,8 @@ mod support;
 use std::io::{self, BufReader, Read};
 
 use sheetguard::{
-    Checker, Contract, Encoding, Finding, HeaderProblem, OpenQuote, Options, Reference, Report,
-    Rule, Stop,
+    Checker, ColumnProblem, Contract, Encoding, Finding, Input, OpenQuote, Options, Reference,
+    Report, Rule, Stop,
 };
 use support::summary;
 
@@ -32,7 +32,9 @@ fn run(contract: &str, input: impl AsRef<[u8]>) -> Report {
 }
 
 fn run_with(contract: &str, input: impl AsRef<[u8]>, options: Options) -> Report {
-    checker(contract, options).check(input.as_ref()).unwrap()
+    checker(contract, options)
+        .check(Input::Csv(input.as_ref()))
+        .unwrap()
 }
 
 fn checker(contract: &str, options: Options) -> Checker {
@@ -125,7 +127,7 @@ fn reports_a_row_of_the_wrong_width_once() {
     let notes: Vec<_> = finding
         .samples
         .iter()
-        .map(|sample| (sample.line, sample.note.as_deref().unwrap()))
+        .map(|sample| (sample.location.number, sample.note.as_deref().unwrap()))
         .collect();
     assert_eq!(
         notes,
@@ -152,7 +154,10 @@ fn does_not_judge_the_value_of_a_badly_quoted_cell() {
 fn reports_misplaced_quotes_in_the_header() {
     let report = run(STOCK, "sku,\"un\"its,comment\nAB12,1,\n");
     let finding = only(&report);
-    assert_eq!((finding.rule, finding.samples[0].line), (Rule::Quoting, 1));
+    assert_eq!(
+        (finding.rule, finding.samples[0].location.number),
+        (Rule::Quoting, 1)
+    );
 }
 
 #[test]
@@ -183,8 +188,8 @@ fn keeps_what_was_found_before_an_unclosed_quote() {
 fn checks_the_remaining_columns_when_the_header_is_wrong() {
     let report = run(STOCK, "sku,Units,comment\nzz,x,\n");
     assert!(matches!(
-        report.header.as_slice(),
-        [HeaderProblem::Missing { name, lookalike: Some(found) }]
+        report.columns.as_slice(),
+        [ColumnProblem::Missing { name, lookalike: Some(found) }]
             if name == "units" && found.name == "Units" && found.position == 2
     ));
     assert_eq!(only(&report).rule, Rule::Pattern);
@@ -331,6 +336,8 @@ impl Read for FailingDisk<'_> {
 #[test]
 fn never_mistakes_a_read_error_for_a_result() {
     let input = BufReader::new(FailingDisk(b"sku,units,comment\nAB12,1,\n"));
-    let error = checker(STOCK, Options::default()).check(input).unwrap_err();
+    let error = checker(STOCK, Options::default())
+        .check(Input::Csv(input))
+        .unwrap_err();
     assert_eq!(error.to_string(), "disk removed");
 }

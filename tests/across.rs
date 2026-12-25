@@ -2,7 +2,9 @@
 
 mod support;
 
-use sheetguard::{Checker, Contract, KeySet, Options, ReferenceError, Report, Rule, Severity};
+use sheetguard::{
+    Checker, Contract, Input, KeySet, Options, ReferenceError, Report, Rule, Severity,
+};
 use support::summary;
 
 const SALES: &str = r#"
@@ -49,7 +51,7 @@ fn check_with(rules: &str, rows: &str, options: Options) -> Report {
     let contract = Contract::parse(&format!("{SALES}\n{rules}")).unwrap();
     let checker = Checker::new(contract, options, |_| Err("no reference expected")).unwrap();
     let input = format!("sale,store,sold,sent\n{rows}");
-    checker.check(input.as_bytes()).unwrap()
+    checker.check(Input::Csv(input.as_bytes())).unwrap()
 }
 
 fn store_reference(key: &str, contract: &str, file: &str) -> Result<Checker, ReferenceError> {
@@ -60,7 +62,7 @@ fn store_reference(key: &str, contract: &str, file: &str) -> Result<Checker, Ref
     Checker::new(
         Contract::parse(&sales).unwrap(),
         Options::default(),
-        |reference| KeySet::read(file.as_bytes(), &stores, reference),
+        |reference| KeySet::read(Input::Csv(file.as_bytes()), &stores, reference),
     )
 }
 
@@ -110,7 +112,9 @@ columns = ["a", "b"]
     )
     .unwrap();
     let report = checker
-        .check(&b"a,b\nxy,z\nx,yz\nxyz,x\nXY,z\nxy,z \nxy,z\n"[..])
+        .check(Input::Csv(
+            &b"a,b\nxy,z\nx,yz\nxyz,x\nXY,z\nxy,z \nxy,z\n"[..],
+        ))
         .unwrap();
     assert_eq!(summary(&report), [("a+b".into(), Rule::Unique, vec![7])]);
 }
@@ -136,7 +140,7 @@ fn starts_every_file_with_no_keys() {
     let checker = Checker::new(contract, Options::default(), |_| Err("no reference")).unwrap();
     for _ in 0..2 {
         let report = checker
-            .check(&b"sale,store,sold,sent\na,1,01/01/2026,\n"[..])
+            .check(Input::Csv(&b"sale,store,sold,sent\na,1,01/01/2026,\n"[..]))
             .unwrap();
         assert!(report.passed(), "{report:#?}");
     }
@@ -146,9 +150,7 @@ fn starts_every_file_with_no_keys() {
 fn finds_values_that_the_other_file_does_not_have() {
     let checker = store_reference("id", STORES, "id,city\n7,Riverton\n12,Oakdale\n").unwrap();
     let report = checker
-        .check(
-            &b"sale,store,sold,sent\na,\"7,0\",01/01/2026,\nb,99,01/01/2026,\nc,,01/01/2026,\nd,x,01/01/2026,\n"[..],
-        )
+        .check(Input::Csv(&b"sale,store,sold,sent\na,\"7,0\",01/01/2026,\nb,99,01/01/2026,\nc,,01/01/2026,\nd,x,01/01/2026,\n"[..]))
         .unwrap();
     assert_eq!(
         summary(&report),
@@ -208,10 +210,10 @@ contract = "people.toml"
     let people = "id,manager\n1,3\n2,9\n3,\n";
     let contract = Contract::parse(contract).unwrap();
     let checker = Checker::new(contract.clone(), Options::default(), |reference| {
-        KeySet::read(people.as_bytes(), &contract, reference)
+        KeySet::read(Input::Csv(people.as_bytes()), &contract, reference)
     })
     .unwrap();
-    let report = checker.check(people.as_bytes()).unwrap();
+    let report = checker.check(Input::Csv(people.as_bytes())).unwrap();
     assert_eq!(
         summary(&report),
         [("manager".into(), Rule::Reference, vec![3])]
@@ -255,7 +257,7 @@ fn skips_rules_about_columns_the_file_does_not_have() {
     let contract = Contract::parse(&format!("{SALES}\n{SENT_AFTER_SALE}")).unwrap();
     let checker = Checker::new(contract, Options::default(), |_| Err("no reference")).unwrap();
     let report = checker
-        .check(&b"sale,store,sold\na,1,02/01/2026\n"[..])
+        .check(Input::Csv(&b"sale,store,sold\na,1,02/01/2026\n"[..]))
         .unwrap();
     assert_eq!((report.errors(), report.findings.len()), (1, 0));
 }
@@ -343,7 +345,9 @@ fn compares_text_after_decoding_it() {
     )
     .unwrap();
     let report = checker
-        .check(&b"city\nS\xE3o Jos\xE9\nS\xE3o Luis\nS\xE3o Jos\xE9\n"[..])
+        .check(Input::Csv(
+            &b"city\nS\xE3o Jos\xE9\nS\xE3o Luis\nS\xE3o Jos\xE9\n"[..],
+        ))
         .unwrap();
     assert_eq!(
         summary(&report),

@@ -167,13 +167,31 @@ pub(crate) struct FileRules {
     pub min_rows: u64,
 }
 
+impl FileRules {
+    pub fn is_empty(&self, text: &str) -> bool {
+        let trimmed = text.trim();
+        trimmed.is_empty() || self.null_values.iter().any(|null| null == trimmed)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct Column {
     pub name: String,
     pub required: bool,
     pub severity: Severity,
-    pub value_type: ValueType,
+    pub type_name: TypeName,
     pub kind: Kind,
+}
+
+impl Column {
+    pub fn value_type(&self) -> ValueType {
+        match self.type_name {
+            TypeName::Text => ValueType::Text,
+            TypeName::Integer | TypeName::Decimal => ValueType::Number,
+            TypeName::Date => ValueType::Date,
+            TypeName::Datetime => ValueType::Datetime,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]

@@ -73,8 +73,7 @@ impl Encoding {
             encoding: self,
         };
         match self {
-            Self::Utf8 => std::str::from_utf8(bytes)
-                .map_err(|error| invalid(bytes.get(error.valid_up_to()).copied().unwrap_or(0))),
+            Self::Utf8 => read_utf8(bytes),
             Self::Windows1252 => {
                 scratch.clear();
                 for &byte in bytes {
@@ -88,6 +87,13 @@ impl Encoding {
             }
         }
     }
+}
+
+pub fn read_utf8(bytes: &[u8]) -> Result<&str, DecodeError> {
+    std::str::from_utf8(bytes).map_err(|error| DecodeError {
+        byte: bytes.get(error.valid_up_to()).copied().unwrap_or(0),
+        encoding: Encoding::Utf8,
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

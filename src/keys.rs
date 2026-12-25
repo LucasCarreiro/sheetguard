@@ -3,8 +3,9 @@ use std::collections::{HashMap, HashSet};
 use std::hash::BuildHasher;
 use std::io::{self, BufRead};
 
-use crate::check::{Options, check_rows};
+use crate::check::{Options, Terms, check_rows};
 use crate::contract::{Contract, Reference, UnknownColumn, find_column};
+use crate::input::Input;
 use crate::row::{Row, Value, ValueType};
 
 type Fingerprint = [u64; 2];
@@ -40,6 +41,7 @@ pub fn write_key(row: &Row, columns: &[usize], key: &mut Vec<u8>) -> Option<()> 
                     moment.minute,
                     moment.second,
                 ]);
+                key.extend_from_slice(&moment.nanosecond.to_le_bytes());
             }
         }
     }
@@ -49,15 +51,15 @@ pub fn write_key(row: &Row, columns: &[usize], key: &mut Vec<u8>) -> Option<()> 
 #[derive(Debug, Default)]
 pub struct SeenKeys {
     fingerprinter: Fingerprinter,
-    first_lines: HashMap<Fingerprint, u64>,
+    first_positions: HashMap<Fingerprint, u64>,
 }
 
 impl SeenKeys {
-    pub fn first_line(&mut self, key: &[u8], line: u64) -> Option<u64> {
-        match self.first_lines.entry(self.fingerprinter.read(key)) {
+    pub fn first_position(&mut self, key: &[u8], position: u64) -> Option<u64> {
+        match self.first_positions.entry(self.fingerprinter.read(key)) {
             Entry::Occupied(entry) => Some(*entry.get()),
             Entry::Vacant(entry) => {
-                entry.insert(line);
+                entry.insert(position);
                 None
             }
         }
@@ -88,14 +90,14 @@ pub struct KeySet {
 
 impl KeySet {
     pub fn read(
-        input: impl BufRead,
+        input: Input<impl BufRead>,
         contract: &Contract,
         reference: &Reference,
     ) -> Result<Self, ReferenceError> {
         let mut columns = Vec::with_capacity(reference.key.len());
         for part in &reference.key {
             let column = find_column(&contract.columns, &part.name)?;
-            let found = contract.columns[column].value_type;
+            let found = contract.columns[column].value_type();
             if found != part.value_type {
                 return Err(ReferenceError::OtherType {
                     column: part.name.clone(),
@@ -105,13 +107,17 @@ impl KeySet {
             }
             columns.push(column);
         }
-        let options = Options {
-            samples: 0,
-            strict: false,
+        let terms = Terms {
+            contract,
+            references: &[],
+            options: Options {
+                samples: 0,
+                strict: false,
+            },
         };
         let mut set = Self::default();
         let mut key = Vec::new();
-        let report = check_rows(input, contract, &[], options, |row| {
+        let report = check_rows(input, terms, |row| {
             if write_key(row, &columns, &mut key).is_some() {
                 set.keys.insert(set.fingerprinter.read(&key));
             }

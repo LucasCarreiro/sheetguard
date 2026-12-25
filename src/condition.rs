@@ -106,7 +106,7 @@ impl Compiler<'_> {
         Ok(match &node.kind {
             NodeKind::Column(name) => {
                 let index = self.column(name, node.at)?;
-                match self.columns[index].value_type {
+                match self.columns[index].value_type() {
                     ValueType::Text => Typed::Text(Textual::Cell(index)),
                     ValueType::Number => Typed::Number(Numeric::Cell(index)),
                     ValueType::Date => Typed::Date(Temporal::Cell(index)),
@@ -436,12 +436,7 @@ mod tests {
             if text.is_empty() {
                 row.set_empty(index);
             } else {
-                let value = column
-                    .check(text, &NumberFormat::PLAIN, |violation| {
-                        panic!("{violation:?}")
-                    })
-                    .unwrap();
-                row.set(index, value);
+                row.set(index, column.read(text, &NumberFormat::PLAIN).unwrap());
             }
         }
         row

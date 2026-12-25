@@ -62,7 +62,7 @@ impl RawReference {
             .zip(&own)
             .map(|(name, &column)| KeyPart {
                 name: name.get_ref().clone(),
-                value_type: columns[column].value_type,
+                value_type: columns[column].value_type(),
             })
             .collect();
         Ok(Reference {

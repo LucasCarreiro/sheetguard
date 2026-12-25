@@ -1,7 +1,7 @@
 use std::io::{self, Write};
 
 use crate::contract::Severity;
-use crate::layout::HeaderProblem;
+use crate::layout::ColumnProblem;
 use crate::report::{Finding, Report, Sample, Subject};
 
 const MAX_SHOWN_CHARS: usize = 48;
@@ -33,10 +33,10 @@ pub fn render(out: &mut impl Write, file: &str, contract: &str, report: &Report)
             counted(expected, "row", "rows")
         )?;
     }
-    if !report.header.is_empty() {
-        writeln!(out, "\nheader")?;
-        for problem in &report.header {
-            writeln!(out, "  {}", describe_header_problem(problem))?;
+    if !report.columns.is_empty() {
+        writeln!(out, "\ncolumns")?;
+        for problem in &report.columns {
+            writeln!(out, "  {}", describe_column_problem(problem))?;
         }
     }
     let mut previous = None;
@@ -72,14 +72,14 @@ fn render_finding(out: &mut impl Write, finding: &Finding) -> io::Result<()> {
     let width = finding
         .samples
         .iter()
-        .map(|sample| sample.line.to_string().len())
+        .map(|sample| sample.location.to_string().len())
         .max()
         .unwrap_or(0);
     for sample in &finding.samples {
         writeln!(
             out,
-            "    line {:<width$}{}",
-            sample.line,
+            "    {:<width$}{}",
+            sample.location.to_string(),
             describe_sample(sample)
         )?;
     }
@@ -108,13 +108,13 @@ fn describe_sample(sample: &Sample) -> String {
     text
 }
 
-fn describe_header_problem(problem: &HeaderProblem) -> String {
+fn describe_column_problem(problem: &ColumnProblem) -> String {
     match problem {
-        HeaderProblem::Missing {
+        ColumnProblem::Missing {
             name,
             lookalike: None,
         } => format!("{} is missing", printable(name)),
-        HeaderProblem::Missing {
+        ColumnProblem::Missing {
             name,
             lookalike: Some(found),
         } => format!(
@@ -123,11 +123,11 @@ fn describe_header_problem(problem: &HeaderProblem) -> String {
             found.position,
             printable(&found.name)
         ),
-        HeaderProblem::Unexpected { name, position } => format!(
+        ColumnProblem::Unexpected { name, position } => format!(
             "\"{}\" (column {position}) is not in the contract",
             printable(name)
         ),
-        HeaderProblem::Repeated {
+        ColumnProblem::Repeated {
             name,
             first,
             position,
@@ -135,7 +135,7 @@ fn describe_header_problem(problem: &HeaderProblem) -> String {
             "{} appears twice, in columns {first} and {position}",
             printable(name)
         ),
-        HeaderProblem::Moved {
+        ColumnProblem::Moved {
             name,
             position,
             after: Some(after),
@@ -144,13 +144,23 @@ fn describe_header_problem(problem: &HeaderProblem) -> String {
             printable(name),
             printable(after)
         ),
-        HeaderProblem::Moved {
+        ColumnProblem::Moved {
             name,
             position,
             after: None,
         } => format!(
             "{} is out of order in column {position}, expected first",
             printable(name)
+        ),
+        ColumnProblem::OtherType {
+            name,
+            position,
+            found,
+            expected,
+        } => format!(
+            "{} (column {position}) holds {}, the contract says {expected}",
+            printable(name),
+            escaped(&found.to_string())
         ),
     }
 }

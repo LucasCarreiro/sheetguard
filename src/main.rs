@@ -1,20 +1,20 @@
-use std::fs::File;
-use std::io::{self, BufRead, BufReader, Write};
+use std::borrow::Cow;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Args, Parser, Subcommand};
 use sheetguard::{
-    Checker, Contract, ContractError, KeySet, Options, Reference, ReferenceError, Report, render,
+    Checker, Contract, ContractError, KeySet, Options, Reference, ReferenceError, Report, open,
+    render, stream,
 };
 
 const PASSED: u8 = 0;
 const FAILED: u8 = 1;
 const NOT_CHECKED: u8 = 2;
-const BUFFER_BYTES: usize = 64 * 1024;
 
 #[derive(Debug, Parser)]
-#[command(version, about = "Check CSV files against a data contract")]
+#[command(version, about = "Check CSV and Parquet files against a data contract")]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -31,7 +31,10 @@ enum Command {
 
 #[derive(Debug, Args)]
 struct CheckArgs {
-    #[arg(required = true, help = "CSV files to check, or - for standard input")]
+    #[arg(
+        required = true,
+        help = "CSV or Parquet files to check, or - to read CSV from standard input"
+    )]
     files: Vec<PathBuf>,
     #[arg(short, long, help = "TOML contract the files must meet")]
     contract: PathBuf,
@@ -73,7 +76,7 @@ fn read_reference_file(text: &str) -> Result<ReferenceFile, &'static str> {
 #[derive(Debug, thiserror::Error)]
 enum CliError {
     #[error("{path}: {source}")]
-    Unreadable { path: String, source: io::Error },
+    File { path: String, source: io::Error },
     #[error("{path}: {source}")]
     Contract { path: String, source: ContractError },
     #[error("the contract has no reference called `{0}`")]
@@ -100,7 +103,7 @@ enum CliError {
 
 fn main() -> ExitCode {
     let Command::Check(args) = Cli::parse().command;
-    match run(&args, &mut io::stdout().lock()) {
+    match check(&args, &mut io::stdout().lock()) {
         Ok(status) => ExitCode::from(status),
         Err(error) => {
             eprintln!("error: {error}");
@@ -109,7 +112,7 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(args: &CheckArgs, out: &mut impl Write) -> Result<u8, CliError> {
+fn check(args: &CheckArgs, out: &mut impl Write) -> Result<u8, CliError> {
     let checker = prepare(args)?;
     let mut status = PASSED;
     let mut output_closed = false;
@@ -168,10 +171,10 @@ fn prepare(args: &CheckArgs) -> Result<Checker, CliError> {
 
 fn read_keys(reference: &Reference, file: &Path, contract: &Path) -> Result<KeySet, CliError> {
     let rules = read_contract(contract)?;
-    let input = open(file).map_err(|source| unreadable(file, source))?;
+    let input = open(file).map_err(|source| file_error(file, source))?;
     let name = reference.name().to_owned();
     KeySet::read(input, &rules, reference).map_err(|error| match error {
-        ReferenceError::Io(source) => unreadable(file, source),
+        ReferenceError::Io(source) => file_error(file, source),
         ReferenceError::Broken => CliError::BrokenReference {
             name,
             file: file.display().to_string(),
@@ -197,17 +200,12 @@ fn print(
     if separate {
         writeln!(out)?;
     }
-    let file = if is_standard_input(file) {
-        "standard input".into()
-    } else {
-        file.to_string_lossy()
-    };
-    render(out, &file, &contract.to_string_lossy(), report)?;
+    render(out, &name_of(file), &contract.to_string_lossy(), report)?;
     out.flush()
 }
 
 fn read_contract(path: &Path) -> Result<Contract, CliError> {
-    let source = std::fs::read_to_string(path).map_err(|source| unreadable(path, source))?;
+    let source = std::fs::read_to_string(path).map_err(|source| file_error(path, source))?;
     Contract::parse(&source).map_err(|source| CliError::Contract {
         path: path.display().to_string(),
         source,
@@ -216,24 +214,28 @@ fn read_contract(path: &Path) -> Result<Contract, CliError> {
 
 fn check_file(path: &Path, checker: &Checker) -> Result<Report, CliError> {
     let report = if is_standard_input(path) {
-        checker.check(io::stdin().lock())
+        stream(io::stdin().lock()).and_then(|input| checker.check(input))
     } else {
         open(path).and_then(|input| checker.check(input))
     };
-    report.map_err(|source| unreadable(path, source))
-}
-
-fn open(path: &Path) -> io::Result<impl BufRead + use<>> {
-    Ok(BufReader::with_capacity(BUFFER_BYTES, File::open(path)?))
+    report.map_err(|source| file_error(path, source))
 }
 
 fn is_standard_input(path: &Path) -> bool {
     path == Path::new("-")
 }
 
-fn unreadable(path: &Path, source: io::Error) -> CliError {
-    CliError::Unreadable {
-        path: path.display().to_string(),
+fn name_of(path: &Path) -> Cow<'_, str> {
+    if is_standard_input(path) {
+        "standard input".into()
+    } else {
+        path.to_string_lossy()
+    }
+}
+
+fn file_error(path: &Path, source: io::Error) -> CliError {
+    CliError::File {
+        path: name_of(path).into_owned(),
         source,
     }
 }

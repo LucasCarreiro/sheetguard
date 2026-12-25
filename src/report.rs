@@ -1,9 +1,10 @@
 use std::collections::BTreeMap;
+use std::fmt;
 
 use crate::contract::Severity;
 use crate::csv::OpenQuote;
 use crate::encoding::Encoding;
-use crate::layout::HeaderProblem;
+use crate::layout::ColumnProblem;
 
 const MAX_KEPT_CHARS: usize = 200;
 
@@ -51,26 +52,64 @@ pub enum Subject {
     Columns(Vec<String>),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unit {
+    Line,
+    Row,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Location {
+    pub unit: Unit,
+    pub number: u64,
+}
+
+impl Location {
+    pub(crate) fn line(number: u64) -> Self {
+        Self {
+            unit: Unit::Line,
+            number,
+        }
+    }
+
+    pub(crate) fn row(number: u64) -> Self {
+        Self {
+            unit: Unit::Row,
+            number,
+        }
+    }
+}
+
+impl fmt::Display for Location {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let unit = match self.unit {
+            Unit::Line => "line",
+            Unit::Row => "row",
+        };
+        write!(formatter, "{unit} {}", self.number)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Sample {
-    pub line: u64,
+    pub location: Location,
     pub values: Vec<String>,
     pub note: Option<String>,
 }
 
 impl Sample {
-    pub(crate) fn of(line: u64, value: &str, note: Option<String>) -> Self {
-        Self::of_many(line, [value], note)
+    pub(crate) fn of(location: Location, value: &str, note: Option<String>) -> Self {
+        Self::of_many(location, [value], note)
     }
 
     pub(crate) fn of_many<T: AsRef<str>>(
-        line: u64,
+        location: Location,
         values: impl IntoIterator<Item = T>,
         note: Option<String>,
     ) -> Self {
         let shortened = |value: T| value.as_ref().chars().take(MAX_KEPT_CHARS).collect();
         Self {
-            line,
+            location,
             values: values.into_iter().map(shortened).collect(),
             note,
         }
@@ -97,8 +136,10 @@ pub enum Stop {
     UnexpectedUtf8(Encoding),
     #[error("the header is split by {found:?}, the contract says {expected:?}")]
     OtherDelimiter { found: char, expected: char },
-    #[error("the header has none of the columns in the contract")]
+    #[error("the file has none of the columns in the contract")]
     NoKnownColumn,
+    #[error("the file starts like Parquet but cannot be read: {0}")]
+    BrokenParquet(String),
     #[error("the quote opened at {0} is never closed")]
     UnclosedQuote(OpenQuote),
     #[error("the row starting at line {line} is too long to be a row{}", quote_hint(.open_quote))]
@@ -120,7 +161,7 @@ pub struct Report {
     pub rows: u64,
     pub blank_lines: u64,
     pub missing_rows: Option<u64>,
-    pub header: Vec<HeaderProblem>,
+    pub columns: Vec<ColumnProblem>,
     pub findings: Vec<Finding>,
     pub stop: Option<Stop>,
 }
@@ -132,7 +173,7 @@ impl Report {
 
     pub fn errors(&self) -> u64 {
         self.count(Severity::Error)
-            + self.header.len() as u64
+            + self.columns.len() as u64
             + u64::from(self.missing_rows.is_some())
             + u64::from(self.stop.is_some())
     }

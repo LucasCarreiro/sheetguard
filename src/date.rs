@@ -8,6 +8,7 @@ pub struct Moment {
     pub hour: u8,
     pub minute: u8,
     pub second: u8,
+    pub nanosecond: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,6 +32,19 @@ impl Part {
         (Self::Second, "ss"),
     ];
 }
+
+const LAST_YEAR: u16 = 9_999;
+const DAYS_IN_400_YEARS: i64 = 146_097;
+const SECONDS_IN_A_DAY: i64 = 86_400;
+const UNIX_EPOCH: Moment = Moment {
+    year: 1970,
+    month: 1,
+    day: 1,
+    hour: 0,
+    minute: 0,
+    second: 0,
+    nanosecond: 0,
+};
 
 const ISO_DATE: [Part; 5] = [
     Part::Year,
@@ -76,6 +90,8 @@ pub enum DateError {
     Day { year: u16, month: u8, day: u8 },
     #[error("time of day does not exist")]
     Time,
+    #[error("the year is not between 0 and {LAST_YEAR}")]
+    Year,
 }
 
 fn swapped_hint(swapped: bool) -> &'static str {
@@ -203,8 +219,71 @@ impl Moment {
             hour: 0,
             minute: 0,
             second: 0,
+            nanosecond: 0,
             ..self
         }
+    }
+
+    pub fn from_unix_days(days: i64) -> Option<Self> {
+        Self::from_day_number(days.checked_add(UNIX_EPOCH.day_number())?)
+    }
+
+    pub fn from_unix_time(seconds: i64, nanosecond: u32) -> Option<Self> {
+        let date = Self::from_unix_days(seconds.div_euclid(SECONDS_IN_A_DAY))?;
+        let time = seconds.rem_euclid(SECONDS_IN_A_DAY);
+        Some(Self {
+            hour: (time / 3_600) as u8,
+            minute: (time / 60 % 60) as u8,
+            second: (time % 60) as u8,
+            nanosecond,
+            ..date
+        })
+    }
+
+    fn from_day_number(number: i64) -> Option<Self> {
+        let new_year = |year| Self { year, ..UNIX_EPOCH };
+        let first = new_year(0).day_number();
+        let guess = number.checked_sub(first)?.checked_mul(400)? / DAYS_IN_400_YEARS;
+        let mut year = u16::try_from(guess)
+            .ok()
+            .filter(|year| number >= first && *year <= LAST_YEAR + 1)?;
+        if new_year(year).day_number() > number {
+            year -= 1;
+        } else if new_year(year + 1).day_number() <= number {
+            year += 1;
+        }
+        if year > LAST_YEAR {
+            return None;
+        }
+        let mut day = number - new_year(year).day_number() + 1;
+        let mut month = 1;
+        while day > days_in_month(year, month).into() {
+            day -= i64::from(days_in_month(year, month));
+            month += 1;
+        }
+        Some(Self {
+            year,
+            month,
+            day: day as u8,
+            ..Self::default()
+        })
+    }
+
+    pub fn iso_date_text(&self) -> String {
+        format!("{:04}-{:02}-{:02}", self.year, self.month, self.day)
+    }
+
+    pub fn iso_datetime_text(&self) -> String {
+        let date = self.iso_date_text();
+        let mut text = format!(
+            "{date}T{:02}:{:02}:{:02}",
+            self.hour, self.minute, self.second
+        );
+        if self.nanosecond > 0 {
+            let fraction = format!(".{:09}", self.nanosecond);
+            text.push_str(fraction.trim_end_matches('0'));
+        }
+        text
     }
 
     pub fn day_number(self) -> i64 {
@@ -349,8 +428,41 @@ mod tests {
                 }
             }
         }
+        assert_eq!(UNIX_EPOCH.day_number(), 719_529);
         let days = moment(2026, 12, 24).day_number() - moment(2024, 2, 28).day_number();
         assert_eq!(days, 1_030);
+    }
+
+    #[test]
+    fn turns_every_day_number_back_into_its_date() {
+        let first = moment(0, 1, 1).day_number();
+        let last = moment(9_999, 12, 31).day_number();
+        let mut previous = None;
+        for number in first..=last {
+            let date = Moment::from_day_number(number).unwrap();
+            assert_eq!(date.day_number(), number);
+            assert_eq!(date.validate(), Ok(date));
+            assert!(previous < Some(date));
+            previous = Some(date);
+        }
+        for number in [i64::MIN, -1, first - 1, last + 1, i64::MAX] {
+            assert_eq!(Moment::from_day_number(number), None, "{number}");
+        }
+    }
+
+    #[test]
+    fn reads_unix_time_before_and_after_the_epoch() {
+        for (seconds, nanosecond, expected) in [
+            (0, 0, "1970-01-01T00:00:00"),
+            (-1, 999_000_000, "1969-12-31T23:59:59.999"),
+            (1_772_721_007, 0, "2026-03-05T14:30:07"),
+            (253_402_300_799, 1, "9999-12-31T23:59:59.000000001"),
+        ] {
+            let moment = Moment::from_unix_time(seconds, nanosecond).unwrap();
+            assert_eq!(moment.iso_datetime_text(), expected);
+        }
+        assert_eq!(Moment::from_unix_time(253_402_300_800, 0), None);
+        assert_eq!(Moment::from_unix_time(i64::MIN, 0), None);
     }
 
     #[test]

@@ -13,7 +13,6 @@ use super::{
 use crate::date::{DatePattern, Moment, PatternError};
 use crate::encoding::Encoding;
 use crate::number::{Decimal, NumberFormat};
-use crate::row::ValueType;
 
 const MAX_FLOAT_DIGITS: usize = 15;
 
@@ -238,12 +237,7 @@ impl RawColumn {
             name: self.name.into_inner(),
             required: self.required,
             severity: self.severity,
-            value_type: match self.kind {
-                TypeName::Text => ValueType::Text,
-                TypeName::Integer | TypeName::Decimal => ValueType::Number,
-                TypeName::Date => ValueType::Date,
-                TypeName::Datetime => ValueType::Datetime,
-            },
+            type_name: self.kind,
             kind,
         })
     }
@@ -448,6 +442,7 @@ fn read_moment(datetime: &Datetime) -> Option<Moment> {
         moment.hour = time.hour;
         moment.minute = time.minute;
         moment.second = time.second.unwrap_or(0);
+        moment.nanosecond = time.nanosecond.unwrap_or(0);
     }
     Some(moment)
 }
