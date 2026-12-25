@@ -162,7 +162,7 @@ A warning is listed but does not change the exit status. `severity` belongs to a
 
 ### Bounded memory
 
-Failures are grouped by column and rule. Each group keeps a counter and the first few samples, cut at 200 characters, so a file where every row is wrong takes the same memory as a valid one. The reason of a failure is turned into text only for the samples that are kept.
+A CSV row is dropped before the next one is read, and Parquet columns are decoded 1,024 rows at a time. Failures are grouped by column and rule. Each group keeps a counter and the first few samples, cut at 200 characters, so a file where every row is wrong takes the same memory as a valid one. The reason of a failure is turned into text only for the samples that are kept.
 
 Keys are the exception. Memory grows with the number of distinct keys, not with the size of the file. `infer` has the same cost while it looks for a column that never repeats, and forgets the keys of a column at its first repetition.
 

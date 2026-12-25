@@ -402,7 +402,7 @@ Several files can be checked in one run, and `-` reads CSV from standard input. 
 
 ## How it works
 
-Rows are read one at a time and only counters and a few samples are kept, so memory does not grow with the file. The exceptions are `unique`, references and `infer`, which need a 128-bit fingerprint for each distinct key. Numbers are compared and calculated as exact decimals, never as floating point. The reasoning behind these choices is in [docs/design.md](docs/design.md).
+CSV is read one row at a time and Parquet in batches of 1,024 rows. Only counters and a few samples are kept, so memory does not grow with the file. The exceptions are `unique` and references, which need a 128-bit fingerprint for each distinct key, and `infer`, which does the same while it looks for a column that never repeats. Numbers are compared and calculated as exact decimals, never as floating point. The reasoning behind these choices is in [docs/design.md](docs/design.md).
 
 ## Limitations
 
