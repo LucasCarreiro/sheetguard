@@ -206,7 +206,7 @@ impl NumberFormat {
                 scale = Some(0);
             } else if Some(found) == self.thousands && !text.starts_with(found) {
                 let complete = match group {
-                    None => (1..=3).contains(&digits),
+                    None => (1..=3).contains(&digits) && !body.starts_with('0'),
                     Some(length) => length == 3,
                 };
                 if scale.is_some() || !complete {
@@ -300,6 +300,8 @@ mod tests {
             (COMMA, "1.2345,0", NumberError::MisplacedThousands),
             (COMMA, "1,234.5", NumberError::MisplacedThousands),
             (COMMA, "1.234.", NumberError::MisplacedThousands),
+            (COMMA, "0.500", NumberError::MisplacedThousands),
+            (COMMA, "-012.345", NumberError::MisplacedThousands),
             (COMMA, "7,89E+12", NumberError::ScientificNotation),
             (COMMA, "1,2,3", NumberError::UnexpectedCharacter(',')),
             (COMMA, "", NumberError::NoDigits),
