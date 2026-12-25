@@ -11,6 +11,7 @@ const ORDERS_CONTRACT: &str = "examples/orders.toml";
 const ORDERS: &str = "examples/orders.csv";
 const STOCK_CONTRACT: &str = "examples/stock.toml";
 const STOCK: &str = "examples/stock.parquet";
+const SHIPMENTS: &str = "examples/shipments.csv";
 
 fn sheetguard(args: &[&str]) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_sheetguard"));
@@ -93,16 +94,22 @@ fn reads_csv_from_standard_input() {
     let output = run_with_input(&["check", "-c", CONTRACT, "-"], GOOD);
     assert_eq!(output.status.code(), Some(0));
     assert!(stdout(&output).starts_with("PASS  standard input\n"));
+
+    let output = run_with_input(&["infer", "-"], SHIPMENTS);
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(stdout(&output), stdout(&run(&["infer", SHIPMENTS])));
 }
 
 #[test]
 fn asks_for_a_file_when_parquet_comes_from_standard_input() {
-    let output = run_with_input(&["check", "-c", STOCK_CONTRACT, "-"], STOCK);
-    assert_eq!(output.status.code(), Some(2));
-    assert_eq!(
-        stderr(&output),
-        "error: standard input: Parquet is read from the end, so it needs a file and not a stream\n"
-    );
+    for args in [&["check", "-c", STOCK_CONTRACT, "-"][..], &["infer", "-"]] {
+        let output = run_with_input(args, STOCK);
+        assert_eq!(output.status.code(), Some(2));
+        assert_eq!(
+            stderr(&output),
+            "error: standard input: Parquet is read from the end, so it needs a file and not a stream\n"
+        );
+    }
 }
 
 #[test]
@@ -113,6 +120,38 @@ fn recognizes_parquet_by_content_and_not_by_name() {
     let expected = stdout(&run(&["check", "-c", STOCK_CONTRACT, STOCK]));
     assert_eq!(stdout(&output), expected.replace(STOCK, &renamed));
     assert_eq!(output.status.code(), Some(1));
+}
+
+#[test]
+fn writes_a_contract_that_can_be_used_right_away() {
+    let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    let contract = folder.join("inferred.toml");
+    let _ = std::fs::remove_file(&contract);
+    let contract = contract.to_str().unwrap();
+    let output = run(&["infer", SHIPMENTS, "--output", contract]);
+    assert_eq!(
+        (output.status.code(), stdout(&output)),
+        (Some(0), "".into())
+    );
+    let output = run(&["check", "-c", contract, SHIPMENTS]);
+    assert_eq!(output.status.code(), Some(0), "{}", stdout(&output));
+
+    let written = std::fs::read_to_string(contract).unwrap();
+    let output = run(&["infer", GOOD, "--output", contract]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(stderr(&output).starts_with(&format!("error: {contract}: ")));
+    assert_eq!(std::fs::read_to_string(contract).unwrap(), written);
+}
+
+#[test]
+fn does_not_write_a_contract_from_a_broken_file() {
+    let output = run(&["infer", BROKEN]);
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(stdout(&output), "");
+    assert_eq!(
+        stderr(&output),
+        "error: examples/sales_broken.csv: line 8, column 8: text after the closing quote\n"
+    );
 }
 
 #[test]
@@ -232,6 +271,7 @@ fn the_readme_shows_real_output() {
         (CONTRACT, GOOD),
         (CONTRACT, BROKEN),
         (ORDERS_CONTRACT, ORDERS),
+        (STOCK_CONTRACT, STOCK),
     ] {
         let command = format!("sheetguard check --contract {contract} {file}");
         let output = run(&["check", "--contract", contract, file]);
@@ -241,6 +281,12 @@ fn the_readme_shows_real_output() {
             "README.md should contain:\n{shown}"
         );
     }
+    let draft = stdout(&run(&["infer", SHIPMENTS]));
+    let shown = format!("$ sheetguard infer {SHIPMENTS}\n{draft}");
+    assert!(
+        readme.contains(&shown),
+        "README.md should contain:\n{shown}"
+    );
     let sales = std::fs::read_to_string(CONTRACT).unwrap();
     assert!(readme.contains(&sales), "README.md should show {CONTRACT}");
 

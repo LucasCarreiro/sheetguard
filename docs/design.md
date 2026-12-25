@@ -110,6 +110,50 @@ The types of both keys are compared before reading anything. Text `"007"` and nu
 
 References inside the contract of the other file are not followed. Cycles are therefore harmless, and a file can refer to itself, as in a list of employees with their managers.
 
+### One set of rules, two file formats
+
+The checks do not know where a row came from. Each format has a small module that opens the file, matches the columns and turns every cell into a value (text, exact number, date) or into the reason why it has none. From there on, ranges, patterns, conditions, keys and the report are the same code. A test writes the same random rows as CSV and as Parquet and expects the same failures in the same places.
+
+The alternative was to turn Parquet values into text and send them through the CSV path. It would need less code, but it would hide what matters most in a typed file: that a barcode was saved as a number, or a date as text.
+
+### Stored types
+
+A Parquet column has one type for the whole file, so a wrong type is a problem of the column. It is reported once, with the type that was found, and its cells are left alone.
+
+Which stored types satisfy which contract types is a decision, not a fact:
+
+- **Integers do not satisfy `text`.** A code saved as a number has lost its leading zeros.
+- **Floating point does not satisfy `integer`**, even when every value is whole. Whatever loads the file will see the stored type.
+- **Decimals without decimal places satisfy `integer`**, since some databases export every integer that way.
+- **Timestamps do not satisfy `date`.** pandas writes dates as timestamps at midnight, and it is better to learn that here than from a join that finds nothing.
+- **A column with no type**, which some programs write when every value is missing, satisfies anything. `required` already decides if that is acceptable.
+
+Floating point numbers are read through their shortest decimal form, the one that gives the same bits back. 19.99 is then exactly 19.99, and the result of 11.2 * 3 shows all of its noise.
+
+### The Parquet library
+
+Parquet has several compression codecs and encodings, and writing a reader would be a project of its own. The [`parquet`](https://crates.io/crates/parquet) crate from the Arrow project does that work, used here without Arrow itself. Columns are read in batches of 1,024 rows, so memory does not grow with the size of the file.
+
+Damaged files are expected input for a checker, and random changes to valid files showed that the library sometimes panics on them. Reading and decoding are wrapped so that a panic becomes a failed file with an explanation. The checks run outside the wrapper, which would otherwise hide their own mistakes.
+
+### Writing the first contract
+
+Most tools that guess the types of a CSV file look at a sample. DuckDB, for example, reads [20,480 rows by default](https://duckdb.org/docs/2.0/data/csv/auto_detection). That suits a query, where a wrong guess fails right away. A contract is used for months, so `infer` reads every row.
+
+One pass is enough. Each column starts with every number format and every date layout as candidates, and each cell removes the ones that cannot read it. When the file ends, the columns are compared to settle what a single one cannot: the number format is the one that reads the most columns, and a date such as 05/03/2026 follows another column where the order is certain.
+
+What is still ambiguous gets a default and a comment in the draft. Choosing in silence would put a guess in a document people trust.
+
+What becomes a rule depends on whether it should hold tomorrow:
+
+- Types, notation, required cells and a constant number of decimals are properties of the exporter. They become rules.
+- A list of accepted values is written only when there are at most 20 and each appears five times or more. If some value shows up only once, others probably exist that did not show up at all.
+- A pattern is written when every value has the same length and the same kind of character in each position, and at least three values differ.
+- Only the first column that could identify a row is marked as unique, and only from 20 rows on. In a small file many columns have no repetition by accident.
+- The smallest and largest values describe one day. They are written as comments, ready to be turned into rules.
+
+The file must meet the contract written from it. This is tested with random files, also after turning every comment with a limit into a rule. The first version failed that test for a column of 13-digit codes with a `None` among them.
+
 ### Severity
 
 A warning is listed but does not change the exit status. `severity` belongs to a whole column instead of each of its options. Mixing both in one column usually means a second, softer limit, and a `[[rule]]` covers that: `min = 1` stays an error in the column and `check = "quantity <= 1000"` is a warning in a rule. Problems of structure, such as a missing column or a row of the wrong width, are always errors because the rest of the check depends on them.
@@ -120,7 +164,7 @@ A warning is listed but does not change the exit status. `severity` belongs to a
 
 Failures are grouped by column and rule. Each group keeps a counter and the first few samples, cut at 200 characters, so a file where every row is wrong takes the same memory as a valid one. The reason of a failure is turned into text only for the samples that are kept.
 
-Keys are the exception. Memory grows with the number of distinct keys, not with the size of the file.
+Keys are the exception. Memory grows with the number of distinct keys, not with the size of the file. `infer` has the same cost while it looks for a column that never repeats, and forgets the keys of a column at its first repetition.
 
 ### Contract format
 
@@ -130,10 +174,10 @@ Options that do not fit the type of a column are refused with the line where the
 
 ### Exit status
 
-A file that breaks the contract (1) and a check that could not run or had no sound reference (2) are different problems for whoever is on call, so a scheduler can tell them apart. A read error in the middle of a file is never reported as a verdict.
+A file that breaks the contract (1) and a check that could not run or had no sound reference (2) are different problems for whoever is on call, so a scheduler can tell them apart. A damaged Parquet file belongs to the first kind: the disk worked, the delivery did not. A read error in the middle of a file is never reported as a verdict.
 
 ## Not covered yet
 
-- Parquet
-- Writing a contract from a known good file
 - Machine-readable output
+- Memory limit for keys, and use of more than one processor
+- Comparing two deliveries of the same file
