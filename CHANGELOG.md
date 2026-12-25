@@ -12,6 +12,7 @@
 - `unique` on a column and `[[unique]]` for combinations of columns, with the line where the value was first seen.
 - `[[reference]]`: values that must exist in another file, which is checked against its own contract first. `--reference NAME=FILE` chooses the file.
 - Parquet files are checked against the same contracts, with failures located by row. A column stored with another type is reported once.
+- `sheetguard infer`: writes a first contract from a good CSV or Parquet file, with the limits it saw as comments and a note where the file is ambiguous.
 - `severity = "warning"` on columns and rules, and `--strict` to treat warnings as errors.
 
 ### Changed

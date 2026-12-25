@@ -2,7 +2,7 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use parquet::data_type::{ByteArray, ByteArrayType, DataType, Int32Type, Int64Type};
+use parquet::data_type::{ByteArray, ByteArrayType, DataType, DoubleType, Int32Type, Int64Type};
 use parquet::file::properties::WriterProperties;
 use parquet::file::writer::{SerializedColumnWriter, SerializedFileWriter};
 use parquet::schema::parser::parse_message_type;
@@ -12,6 +12,7 @@ pub enum Values {
     Whole(Vec<Option<i64>>),
     Cents(Vec<Option<i64>>),
     Days(Vec<Option<i32>>),
+    Floating(Vec<Option<f64>>),
 }
 
 impl Values {
@@ -21,6 +22,7 @@ impl Values {
             Self::Whole(_) => ("int64", ""),
             Self::Cents(_) => ("int64", "(DECIMAL(18,2))"),
             Self::Days(_) => ("int32", "(DATE)"),
+            Self::Floating(_) => ("double", ""),
         }
     }
 
@@ -29,6 +31,7 @@ impl Values {
             Self::Text(values) => values.len(),
             Self::Whole(values) | Self::Cents(values) => values.len(),
             Self::Days(values) => values.len(),
+            Self::Floating(values) => values.len(),
         }
     }
 
@@ -42,6 +45,9 @@ impl Values {
             }
             Self::Days(values) => {
                 write_column::<Int32Type, _>(writer, &values[rows], |value| *value);
+            }
+            Self::Floating(values) => {
+                write_column::<DoubleType, _>(writer, &values[rows], |value| *value);
             }
         }
     }

@@ -183,12 +183,12 @@ fn skipped(report: &Report) -> String {
     }
 }
 
-fn counted(count: u64, one: &str, many: &str) -> String {
+pub fn counted(count: u64, one: &str, many: &str) -> String {
     let unit = if count == 1 { one } else { many };
     format!("{} {unit}", grouped(count))
 }
 
-fn grouped(count: u64) -> String {
+pub fn grouped(count: u64) -> String {
     let digits = count.to_string();
     let mut text = String::with_capacity(digits.len() + digits.len() / 3);
     for (index, digit) in digits.chars().enumerate() {

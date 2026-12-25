@@ -20,6 +20,14 @@ impl Decimal {
         fits.then_some(Self { units, scale })
     }
 
+    pub fn digits(&self) -> u32 {
+        self.units
+            .unsigned_abs()
+            .checked_ilog10()
+            .map_or(1, |power| power + 1)
+            .max(self.scale)
+    }
+
     pub fn key(&self) -> (i128, u32) {
         let shortest = self.without_trailing_zeros();
         (shortest.units, shortest.scale)
@@ -416,8 +424,9 @@ mod tests {
     #[test]
     fn accepts_units_and_scale_within_38_digits() {
         let largest = 10i128.pow(38) - 1;
-        assert_eq!(Decimal::from_units(-largest, 0).unwrap().scale(), 0);
-        assert_eq!(Decimal::from_units(5, 38).unwrap().scale(), 38);
+        assert_eq!(Decimal::from_units(-largest, 0).unwrap().digits(), 38);
+        assert_eq!(Decimal::from_units(5, 38).unwrap().digits(), 38);
+        assert_eq!(Decimal::from_units(0, 0).unwrap().digits(), 1);
         for (units, scale) in [(largest + 1, 0), (i128::MIN, 0), (1, 39)] {
             assert!(
                 Decimal::from_units(units, scale).is_none(),

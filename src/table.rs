@@ -69,6 +69,7 @@ struct Leaf {
 pub struct Field {
     pub name: String,
     pub stored: StoredType,
+    pub scale: Option<u32>,
     leaf: Option<Leaf>,
 }
 
@@ -101,6 +102,7 @@ impl Table {
             .map(|field| Field {
                 name: field.name().to_owned(),
                 stored: StoredType::Nested,
+                scale: None,
                 leaf: None,
             })
             .collect();
@@ -111,6 +113,10 @@ impl Table {
             {
                 let (stored, decoder) = classify(column);
                 field.stored = stored;
+                field.scale = match decoder {
+                    Some(Decoder::Decimal { scale }) => Some(scale),
+                    _ => None,
+                };
                 field.leaf = decoder.map(|decoder| Leaf {
                     index,
                     max_level: column.max_def_level(),

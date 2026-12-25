@@ -1,12 +1,13 @@
 use std::borrow::Cow;
+use std::fs::File;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Args, Parser, Subcommand};
 use sheetguard::{
-    Checker, Contract, ContractError, KeySet, Options, Reference, ReferenceError, Report, open,
-    render, stream,
+    Checker, Contract, ContractError, InferError, KeySet, Options, Reference, ReferenceError,
+    Report, infer, open, render, stream,
 };
 
 const PASSED: u8 = 0;
@@ -27,6 +28,11 @@ enum Command {
         after_help = "Exit status: 0 when every file meets the contract, 1 when one does not, 2 when the contract, a file or a reference could not be used."
     )]
     Check(CheckArgs),
+    #[command(
+        about = "Write a first contract from a file known to be good",
+        after_help = "The whole file is read. The result is a draft: review it before using it. Exit status: 0 when the contract was written, 2 when it was not."
+    )]
+    Infer(InferArgs),
 }
 
 #[derive(Debug, Args)]
@@ -57,6 +63,19 @@ struct CheckArgs {
     strict: bool,
 }
 
+#[derive(Debug, Args)]
+struct InferArgs {
+    #[arg(help = "CSV or Parquet file to learn from, or - to read CSV from standard input")]
+    file: PathBuf,
+    #[arg(
+        short,
+        long,
+        value_name = "CONTRACT",
+        help = "New file for the contract, instead of standard output"
+    )]
+    output: Option<PathBuf>,
+}
+
 #[derive(Debug, Clone)]
 struct ReferenceFile {
     name: String,
@@ -79,6 +98,8 @@ enum CliError {
     File { path: String, source: io::Error },
     #[error("{path}: {source}")]
     Contract { path: String, source: ContractError },
+    #[error("{path}: {source}")]
+    NotInferred { path: String, source: InferError },
     #[error("the contract has no reference called `{0}`")]
     UnknownReference(String),
     #[error("reference `{0}` was given more than one file")]
@@ -102,8 +123,12 @@ enum CliError {
 }
 
 fn main() -> ExitCode {
-    let Command::Check(args) = Cli::parse().command;
-    match check(&args, &mut io::stdout().lock()) {
+    let mut out = io::stdout().lock();
+    let result = match Cli::parse().command {
+        Command::Check(args) => check(&args, &mut out),
+        Command::Infer(args) => write_contract(&args, &mut out),
+    };
+    match result {
         Ok(status) => ExitCode::from(status),
         Err(error) => {
             eprintln!("error: {error}");
@@ -133,6 +158,37 @@ fn check(args: &CheckArgs, out: &mut impl Write) -> Result<u8, CliError> {
         }
     }
     Ok(status)
+}
+
+fn write_contract(args: &InferArgs, out: &mut impl Write) -> Result<u8, CliError> {
+    let draft = if is_standard_input(&args.file) {
+        stream(io::stdin().lock())
+            .map_err(InferError::Io)
+            .and_then(infer)
+    } else {
+        open(&args.file).map_err(InferError::Io).and_then(infer)
+    };
+    let contract = draft
+        .map_err(|source| CliError::NotInferred {
+            path: name_of(&args.file).into_owned(),
+            source,
+        })?
+        .to_string();
+    let Some(path) = &args.output else {
+        let is_written = out
+            .write_all(contract.as_bytes())
+            .and_then(|()| out.flush());
+        return match is_written {
+            Err(error) if error.kind() != io::ErrorKind::BrokenPipe => {
+                Err(file_error(Path::new("standard output"), error))
+            }
+            _ => Ok(PASSED),
+        };
+    };
+    File::create_new(path)
+        .and_then(|mut file| file.write_all(contract.as_bytes()))
+        .map_err(|source| file_error(path, source))?;
+    Ok(PASSED)
 }
 
 fn prepare(args: &CheckArgs) -> Result<Checker, CliError> {

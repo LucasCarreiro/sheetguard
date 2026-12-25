@@ -8,7 +8,7 @@ use std::path::Path;
 
 use sheetguard::{
     Checker, ColumnProblem, Contract, Input, KeySet, Options, ReferenceError, Report, Rule, Stop,
-    StoredType, Unit, open,
+    StoredType, Unit, infer, open,
 };
 use support::{Random, summary};
 use table::{Values, write_parquet};
@@ -427,6 +427,66 @@ fn a_damaged_file_fails_instead_of_crashing_or_passing_in_silence() {
             Some(Stop::NoKnownColumn) | None => assert_ne!(round % 6, 0),
             other => panic!("{other:?}"),
         }
+        let _ = infer(open(&path).unwrap()).map(|draft| draft.to_string());
     }
     assert!(stopped > 300, "{stopped}");
+}
+
+#[test]
+fn a_table_always_meets_the_contract_written_from_it() {
+    for path in PYARROW
+        .into_iter()
+        .chain(["tests/data/duckdb.parquet", "examples/stock.parquet"])
+    {
+        let contract = infer(open(Path::new(path)).unwrap()).unwrap().to_string();
+        let report = check(&contract, path);
+        assert!(report.passed(), "{contract}\n{report:#?}");
+    }
+}
+
+#[test]
+fn learns_from_stored_types_instead_of_guessing() {
+    let codes = (0..30).map(|row| Some(format!("{row:04}"))).collect();
+    let costs = (0..30).map(|row| Some(f64::from(row) / 4.0)).collect();
+    let path = write_parquet(
+        "learn.parquet",
+        &[
+            ("code", Values::Text(codes)),
+            ("id", Values::Whole((0..30).map(Some).collect())),
+            ("price", Values::Cents((0..30).map(Some).collect())),
+            ("cost", Values::Floating(costs)),
+        ],
+        10,
+    );
+    let contract = infer(open(&path).unwrap()).unwrap().to_string();
+    let columns = contract.split_once("\n[[column]]").unwrap().1;
+    assert_eq!(
+        columns,
+        r#"
+name = "code"
+type = "text"
+pattern = '\d{4}'
+unique = true
+
+[[column]]
+name = "id"
+type = "integer"
+# min = 0
+# max = 29
+
+[[column]]
+name = "price"
+type = "decimal"
+max_decimals = 2
+# min = 0
+# max = 0.29
+
+[[column]]
+name = "cost"
+type = "decimal"
+# max_decimals = 2
+# min = 0
+# max = 7.25
+"#
+    );
 }

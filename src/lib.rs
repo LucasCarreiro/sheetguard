@@ -4,6 +4,7 @@ mod contract;
 mod csv;
 mod date;
 mod encoding;
+mod infer;
 mod input;
 mod keys;
 mod layout;
@@ -20,9 +21,10 @@ pub use check::{Checker, Options};
 pub use contract::{
     Contract, ContractError, ContractProblem, Reference, Severity, TypeName, UnknownColumn,
 };
-pub use csv::OpenQuote;
+pub use csv::{Misquote, OpenQuote};
 pub use date::PatternError;
-pub use encoding::Encoding;
+pub use encoding::{DecodeError, Encoding};
+pub use infer::{Draft, InferError, infer};
 pub use input::{Input, open, stream};
 pub use keys::{KeySet, ReferenceError};
 pub use layout::{ColumnProblem, Lookalike};
