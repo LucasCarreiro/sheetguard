@@ -35,3 +35,15 @@ jobs:
       - name: Install Rust 1.88
         run: rustup toolchain install 1.88 --profile minimal
       - run: cargo +1.88 test --locked
+
+  benchmark:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install stable Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - name: Compare the reports of every number of threads
+        shell: bash
+        run: python3 benchmark/run.py --runs 2 | tee -a "$GITHUB_STEP_SUMMARY"

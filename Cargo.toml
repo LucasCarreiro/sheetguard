@@ -30,3 +30,7 @@ toml = "1.2.3"
 
 [dev-dependencies]
 csv = "1.4.0"
+
+[[example]]
+name = "generate"
+path = "benchmark/generate.rs"
