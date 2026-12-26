@@ -14,7 +14,7 @@ pub enum Place {
     Full,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 struct Slot {
     key: Fingerprint,
     position: u64,
@@ -33,6 +33,7 @@ pub struct KeyTable {
     directory: Vec<u32>,
     segments: Vec<Segment>,
     most_segments: usize,
+    divided: Vec<Slot>,
 }
 
 impl Default for KeyTable {
@@ -48,6 +49,7 @@ impl KeyTable {
             directory: vec![0],
             segments: vec![Segment::new(0)],
             most_segments: (memory / SEGMENT_BYTES).max(1),
+            divided: Vec::new(),
         }
     }
 
@@ -89,39 +91,41 @@ impl KeyTable {
             self.depth += 1;
         }
         let depth = self.segments[at].depth + 1;
-        let full = std::mem::replace(&mut self.segments[at], Segment::new(depth));
-        let mut other = Segment::new(depth);
-        for slot in full.slots {
+        let other = self.segments.len();
+        self.divided.clone_from(&self.segments[at].slots);
+        self.segments[at].empty(depth);
+        self.segments.push(Segment::new(depth));
+        for slot in &self.divided {
             if slot.position != EMPTY {
                 let goes_to_other = leading_bits(slot.key, depth) % 2 == 1;
-                let segment = if goes_to_other {
-                    &mut other
-                } else {
-                    &mut self.segments[at]
-                };
-                let free = segment.find(slot.key);
-                segment.slots[free] = slot;
-                segment.keys += 1;
+                self.segments[if goes_to_other { other } else { at }].add(*slot);
             }
         }
         let half = 1 << (self.depth - depth);
         let start = leading_bits(key, depth - 1) * 2 * half;
-        self.directory[start + half..start + 2 * half].fill(self.segments.len() as u32);
-        self.segments.push(other);
+        self.directory[start + half..start + 2 * half].fill(other as u32);
     }
 }
 
 impl Segment {
     fn new(depth: u32) -> Self {
-        let empty = Slot {
-            key: Fingerprint::default(),
-            position: EMPTY,
-        };
         Self {
             depth,
             keys: 0,
-            slots: vec![empty; SLOTS],
+            slots: vec![Slot::default(); SLOTS],
         }
+    }
+
+    fn empty(&mut self, depth: u32) {
+        self.depth = depth;
+        self.keys = 0;
+        self.slots.fill(Slot::default());
+    }
+
+    fn add(&mut self, slot: Slot) {
+        let free = self.find(slot.key);
+        self.slots[free] = slot;
+        self.keys += 1;
     }
 
     fn find(&self, key: Fingerprint) -> usize {
