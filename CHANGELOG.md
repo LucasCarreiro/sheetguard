@@ -13,6 +13,9 @@
 - `[[reference]]`: values that must exist in another file, which is checked against its own contract first. `--reference NAME=FILE` chooses the file.
 - Parquet files are checked against the same contracts, with failures located by row. A column stored with another type is reported once.
 - `sheetguard infer`: writes a first contract from a good CSV or Parquet file, with the limits it saw as comments and a note where the file is ambiguous.
+- Files are checked by all processors, or by the number given in `--threads`. The report is always the same.
+- `--key-memory` limits the memory used by `unique`. Values beyond it go to temporary files.
+- A benchmark that writes its own data: `benchmark/run.py`.
 - `severity = "warning"` on columns and rules, and `--strict` to treat warnings as errors.
 
 ### Changed
@@ -21,5 +24,7 @@
 
 ### Fixed
 
+- `infer` kept every value of an identifier in memory, with no limit.
+- The hint about a missing quote in a row that is too long depended on how the file was read.
 - A number such as `0.500` is refused when `.` separates thousands. It was read as 500, but no grouped number starts with a zero.
 - Fractions of a second in `min` and `max` of a `datetime` column were ignored.

@@ -31,11 +31,11 @@ The `csv` crate is excellent for reading data and deliberately forgiving. A chec
 - a quote that never closes, which turns the rest of the file into a single cell;
 - the line where each cell starts, not only the line where the row starts, since a quoted cell can span lines.
 
-The reader is a state machine that receives bytes and does no input or output itself. A thin wrapper feeds it from any buffered source. That split makes it easy to test with every chunk size, and leaves room for reading parts of a file in parallel.
+The reader is a state machine that receives bytes and does no input or output itself. A thin wrapper feeds it from any buffered source. That split makes it easy to test with every buffer size, and lets several threads read parts of a file at the same time.
 
 To keep the custom code honest, the tests generate documents and compare the result with the `csv` crate, using buffers from 1 byte up.
 
-A row may take at most 4 MiB. Without a limit, one stray quote in a large file would load all of it into memory. The check stops there and says where the quote was opened.
+A row may take at most 4 MiB. Without a limit, one stray quote in a large file would load all of it into memory. The check stops there and says where the quote was opened. The limit is applied at the exact byte, so the message does not depend on the size of the buffers.
 
 The general rule is to refuse what programs could read differently and accept what they read the same way. A quote in the middle of an unquoted cell looks harmless, and many readers keep it as text, but PostgreSQL's `COPY` treats it as the start of a quoted part and may swallow the rows that follow. It is reported.
 
@@ -98,7 +98,7 @@ To find a repeated value, every key seen so far has to be remembered. Three ways
 - **Read the file twice**, with a compact filter in the first pass. Impossible for standard input.
 - **Keep a fingerprint of each key.** This is what sheetguard does.
 
-A fingerprint is 128 bits, from two independent SipHash functions with random seeds. Two different keys with the same fingerprint would be reported as a repetition that does not exist. With a billion distinct keys the chance of that happening anywhere in the file is below 1 in 10^20, and the random seeds prevent anyone from preparing a file that causes it. In exchange, each key takes the same space whatever its length, plus the line where it first appeared.
+A fingerprint is 128 bits, from two independent SipHash functions with random seeds. Two different keys with the same fingerprint would be reported as a repetition that does not exist. With a billion distinct keys the chance of that happening anywhere in the file is below 1 in 10^20, and the random seeds prevent anyone from preparing a file that causes it. In exchange, each key takes 24 bytes whatever its length: the fingerprint and the line where it first appeared.
 
 Before hashing, a key is written in a form that depends only on its meaning. `7`, `7.0` and `+07` give the same bytes, and each text is preceded by its length so that `ab, c` and `a, bc` stay different.
 
@@ -160,11 +160,55 @@ A warning is listed but does not change the exit status. `severity` belongs to a
 
 `--strict` turns warnings into errors before counting, so the report and the exit status cannot disagree.
 
+### Checking a CSV file in parallel
+
+The difficulty is cutting the file. A line break ends a row only when it is outside quotes, and whether a point of the file is inside quotes depends on everything before it. Three ways were considered:
+
+- **Cut at any line break.** Wrong as soon as a cell has two lines.
+- **Guess.** Each thread assumes a state for the start of its part, and the parts that guessed wrong are read again. [Ge and others](https://www.microsoft.com/en-us/research/publication/speculative-distributed-csv-data-parsing-for-big-data-analytics/) describe this for clusters.
+- **Look for the cuts in sequence, quickly.** This is what sheetguard does.
+
+Whichever thread is free takes the input, reads 1 MiB and finds the last row that ends in it. To do that it jumps from quote to quote and never looks at delimiters or values. The rest of the block goes to the next thread. The line breaks are counted in the same step, so each thread knows the line where its block starts.
+
+On 3 million rows of the benchmark file this step took 45 ms of a check of 2.2 s. When every cell is quoted it took 550 ms of 2.8 s, because there is a quote to visit every few bytes. That part cannot be divided, so such a file will never be checked more than about 5 times faster than with one thread. Guessing would remove this ceiling and would need a second code path that is hard to test. It may be worth it on a machine with many processors.
+
+The rules that decide what a quote means are now written twice, in the reader and in the search for cuts. A test cuts thousands of random documents, many of them broken, into blocks from 1 byte up and expects the same rows, lines and errors as reading them at once.
+
+### The same report with any number of threads
+
+A report that changed with the number of processors would be hard to trust and impossible to compare. Each block produces a partial result, with its counters, its first samples and the keys it saw. Partial results are merged in the order of the file, and samples and "first seen in line 2" come out as they would with one thread.
+
+A thread that finishes early leaves its result in a queue and takes the next block. At most one result for each thread can wait there. If one block is slow, the others stop after a few blocks instead of filling the memory.
+
+Each thread has its own copy of the rules of the columns. Sharing them was correct but slow: a compiled regular expression keeps working memory that only one thread can use at a time. Two threads needed 1.5 s for a file that takes 1.0 s with separate copies.
+
+### Checking a Parquet file in parallel
+
+A row group is the natural unit, but its size is up to whoever wrote the file, and many files have only one. The unit here is a slice of up to 65,536 rows of a row group. To reach its first row, a thread skips whole pages by reading their headers, without decompressing them.
+
+The Parquet library reads files through clones of a file handle, and clones share one position in the file. Two threads would move each other. A small type keeps one handle behind a lock and moves it before each read. Decompression and decoding, which take most of the time, happen outside the lock.
+
+### More keys than memory
+
+`unique` remembers every value of a column. The first version used the hash map of the standard library, which doubles its table when it fills up. On 20 million distinct values it took 1.3 GiB. A limit on the number of keys was not enough either: the tables left behind by each doubling were holes that the allocator could not reuse, and a limit of 256 MiB became a peak of 327.
+
+It was replaced by [extendible hashing](https://en.wikipedia.org/wiki/Extendible_hashing): the table is a list of segments of 48 KiB and a full segment is split in two. Growing costs one segment, nothing else moves, and the limit is a number of segments.
+
+When the limit is reached, segments that still have room go on receiving keys. A key that belongs to a full segment is written to one of 16 temporary files, chosen by other bits of its fingerprint. After the last row the table is dropped and each file is read back into a new one. If a file has too many keys for that, it is divided again in the same way.
+
+The result is exact for two reasons. A segment that filled up never has room again, so a key is either in the table or in a file and never in both. And equal keys go to the same file in the order they were read, so the first one found is the first one in the original file.
+
+By then the rows are long gone, so each key travels with the text that the report would show. This makes the files larger, 45 bytes for each order number of the benchmark. The alternative was a second look at the original file, which standard input does not allow.
+
+The limit is about the tables. Buffers and partial results add some tens of MiB, depending on the number of threads. The keys of a `[[reference]]` stay in memory without a limit, since lists of stores or products are usually much smaller than the file being checked.
+
+Merging keys is done by one thread at a time, and it is the other step that limits the speed on machines with many processors: 160 to 200 ns for each key in the 3 million row file, where the rest of the work on a row takes about 860 ns.
+
 ### Bounded memory
 
-A CSV row is dropped before the next one is read, and Parquet columns are decoded 1,024 rows at a time. Failures are grouped by column and rule. Each group keeps a counter and the first few samples, cut at 200 characters, so a file where every row is wrong takes the same memory as a valid one. The reason of a failure is turned into text only for the samples that are kept.
+Each thread holds one block of CSV, and Parquet columns are decoded 1,024 rows at a time. Failures are grouped by column and rule. Each group keeps a counter and the first few samples, cut at 200 characters, so a file where every row is wrong takes the same memory as a valid one. The reason of a failure is turned into text only for the samples that are kept.
 
-Keys are the exception. Memory grows with the number of distinct keys, not with the size of the file. `infer` has the same cost while it looks for a column that never repeats, and forgets the keys of a column at its first repetition.
+Keys are the exception, up to the limit described above. `infer` uses the same table while it looks for a column that never repeats, and forgets the keys of a column at its first repetition.
 
 ### Contract format
 
@@ -174,10 +218,10 @@ Options that do not fit the type of a column are refused with the line where the
 
 ### Exit status
 
-A file that breaks the contract (1) and a check that could not run or had no sound reference (2) are different problems for whoever is on call, so a scheduler can tell them apart. A damaged Parquet file belongs to the first kind: the disk worked, the delivery did not. A read error in the middle of a file is never reported as a verdict.
+A file that breaks the contract (1) and a check that could not run or had no sound reference (2) are different problems for whoever is on call, so a scheduler can tell them apart. A damaged Parquet file belongs to the first kind: the disk worked, the delivery did not. A read error in the middle of a file is never reported as a verdict, and neither is a full disk while keys are being written.
 
 ## Not covered yet
 
 - Machine-readable output
-- Memory limit for keys, and use of more than one processor
 - Comparing two deliveries of the same file
+- `infer` with more than one thread

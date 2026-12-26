@@ -2,7 +2,7 @@
 
 sheetguard checks a CSV or Parquet file against a written contract before the file reaches a database or a dashboard. It lists every broken rule with the line, the column, the value and the reason, and its exit status can stop a pipeline. Rules can look at one cell, at several columns of a row, at the whole file or at another file.
 
-It is aimed at the exports that business systems really produce: semicolons, decimal commas, day-first dates, Windows-1252 text. It can also write the first version of the contract from a file you trust.
+It is aimed at the exports that business systems really produce: semicolons, decimal commas, day-first dates, Windows-1252 text. It can also write the first version of the contract from a file you trust. Large files are split between processors: 10 million rows take under 4 seconds on two of them.
 
 ```console
 $ sheetguard check --contract examples/sales.toml examples/sales_broken.csv
@@ -388,13 +388,35 @@ A rule needs values to decide. When an empty cell leaves the condition undecided
 
 Warnings are listed but do not change the exit status. A file that only has warnings is marked `WARN`. With `--strict` they count as errors.
 
+## Large files
+
+A file is divided between all processors, and the report is the same with any number of them. Memory does not grow with the file.
+
+| 10 million rows | Checks | Threads | Time | Peak memory |
+| --- | --- | ---: | ---: | ---: |
+| CSV, 661 MiB | 9 columns and one rule | 1 | 6.61 s | 18 MiB |
+| CSV, 661 MiB | 9 columns and one rule | 2 | 3.62 s | 19 MiB |
+| CSV, 661 MiB | the same and a unique column | 2 | 5.99 s | 309 MiB |
+| CSV, 661 MiB | the same, with `--key-memory 32` | 2 | 5.76 s | 62 MiB |
+| Parquet, 308 MiB | 9 columns and one rule | 2 | 3.05 s | 26 MiB |
+
+These are the fastest of three runs on a virtual machine with two Intel Xeon processors at 2.10 GHz. [benchmark/run.py](benchmark/run.py) writes the same files and measures them on your machine, on Linux or macOS:
+
+```console
+python3 benchmark/run.py
+```
+
+All the results, with 30 million rows too, are in [docs/benchmark.md](docs/benchmark.md).
+
+`unique` has to remember every value it has seen. These values take up to 256 MiB, or what `--key-memory` says, and the rest goes to temporary files that are deleted at the end. `--threads N` sets the number of threads.
+
 ## Exit status
 
 | Status | Meaning |
 | --- | --- |
 | 0 | Every file meets the contract, perhaps with warnings |
 | 1 | At least one file breaks it |
-| 2 | The contract, a file or a reference could not be used |
+| 2 | The contract, a file or a reference could not be used, or there was no room for temporary files |
 
 `infer` ends with 0 when it wrote a contract and 2 when it did not.
 
@@ -402,7 +424,7 @@ Several files can be checked in one run, and `-` reads CSV from standard input. 
 
 ## How it works
 
-CSV is read one row at a time and Parquet in batches of 1,024 rows. Only counters and a few samples are kept, so memory does not grow with the file. The exceptions are `unique` and references, which need a 128-bit fingerprint for each distinct key, and `infer`, which does the same while it looks for a column that never repeats. Numbers are compared and calculated as exact decimals, never as floating point. The reasoning behind these choices is in [docs/design.md](docs/design.md).
+CSV is cut into blocks of 1 MiB that end where a row ends, even when cells contain line breaks. Parquet is cut into slices of 65,536 rows. Threads check these pieces and the partial results are merged in the order of the file. Only counters, a few samples and a 128-bit fingerprint for each key are kept. Numbers are compared and calculated as exact decimals, never as floating point. The reasoning behind these choices is in [docs/design.md](docs/design.md).
 
 ## Limitations
 
@@ -411,6 +433,8 @@ CSV is read one row at a time and Parquet in batches of 1,024 rows. Only counter
 - `infer` looks at one column at a time. Rules across columns and references are up to you.
 - Conditions have no division and no rounding. Programs round in different ways, so a total is better checked with a tolerance, as in the example above.
 - Uniqueness is checked inside each file, not across the files of one run.
+- The keys of a `[[reference]]` have to fit in memory.
+- `infer` uses one processor.
 - In CSV, two-digit years, fractions of a second and time zones are not supported.
 - A quote that is never closed ends the check at that point, because the rest of the file can no longer be split into rows safely.
 
@@ -422,7 +446,7 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
-The test suite compares the CSV reader with the `csv` crate on generated documents, checks the same data as CSV and as Parquet and expects the same verdict, and makes sure that hundreds of generated files meet the contract inferred from them. It also checks that the output shown in this file is what the program prints. The Parquet files in `tests/data` were written by PyArrow and DuckDB with [tests/data/write.py](tests/data/write.py).
+The test suite compares the CSV reader with the `csv` crate on generated documents, checks the same data as CSV and as Parquet and expects the same verdict, and makes sure that hundreds of generated files meet the contract inferred from them. Random files, many of them broken, must give the same report with any number of threads, any block size and almost no memory for keys. It also checks that the output shown in this file is what the program prints. The Parquet files in `tests/data` were written by PyArrow and DuckDB with [tests/data/write.py](tests/data/write.py).
 
 ## License
 
