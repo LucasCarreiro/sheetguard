@@ -1,19 +1,27 @@
 mod csv_file;
+mod merge;
 mod parquet_file;
+mod plan;
 mod rows;
+mod workers;
 
 use std::io::{self, BufRead};
+use std::num::NonZeroUsize;
+use std::thread::available_parallelism;
 
 use crate::contract::{Contract, Reference, Severity};
 use crate::input::Input;
-use crate::keys::KeySet;
-use crate::report::Report;
-use crate::row::Row;
+use crate::keys::{KEY_MEMORY, KeySet, KeyTable, WantedKeys};
+use crate::report::{Report, Stop};
+
+const BLOCK_BYTES: usize = 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Options {
     pub samples: usize,
     pub strict: bool,
+    pub threads: NonZeroUsize,
+    pub key_memory: usize,
 }
 
 impl Default for Options {
@@ -21,6 +29,8 @@ impl Default for Options {
         Self {
             samples: 5,
             strict: false,
+            threads: available_parallelism().unwrap_or(NonZeroUsize::MIN),
+            key_memory: KEY_MEMORY,
         }
     }
 }
@@ -60,13 +70,17 @@ impl Checker {
         })
     }
 
-    pub fn check(&self, input: Input<impl BufRead>) -> io::Result<Report> {
-        let terms = Terms {
+    pub fn check(&self, input: Input<impl BufRead + Send>) -> io::Result<Report> {
+        check_rows(input, self.terms()).map(|checked| checked.report)
+    }
+
+    fn terms(&self) -> Terms<'_> {
+        Terms {
             contract: &self.contract,
             references: &self.references,
             options: self.options,
-        };
-        check_rows(input, terms, |_| {})
+            wanted: None,
+        }
     }
 }
 
@@ -75,21 +89,45 @@ pub struct Terms<'a> {
     pub contract: &'a Contract,
     pub references: &'a [KeySet],
     pub options: Options,
+    pub wanted: Option<WantedKeys<'a>>,
 }
 
-pub fn check_rows(
-    input: Input<impl BufRead>,
-    terms: Terms,
-    visit: impl FnMut(&Row),
-) -> io::Result<Report> {
-    let mut report = Report::default();
-    match input {
-        Input::Csv(input) => csv_file::check_csv(input, terms, visit, &mut report)?,
-        Input::Parquet(file) => parquet_file::check_parquet(file, terms, visit, &mut report)?,
+#[derive(Debug, Default)]
+pub struct Checked {
+    pub report: Report,
+    pub keys: KeyTable,
+}
+
+impl From<Report> for Checked {
+    fn from(report: Report) -> Self {
+        Self {
+            report,
+            ..Self::default()
+        }
     }
+}
+
+impl From<Stop> for Report {
+    fn from(stop: Stop) -> Self {
+        Self {
+            stop: Some(stop),
+            ..Self::default()
+        }
+    }
+}
+
+pub fn check_rows(input: Input<impl BufRead + Send>, terms: Terms) -> io::Result<Checked> {
+    let mut checked = match input {
+        Input::Csv(input) => csv_file::check_csv(input, terms, BLOCK_BYTES)?,
+        Input::Parquet(file) => parquet_file::check_parquet(file, terms)?,
+    };
+    let Checked { report, .. } = &mut checked;
     let min_rows = terms.contract.file.min_rows;
     if report.stop.is_none() && report.rows < min_rows {
         report.missing_rows = Some(min_rows);
     }
-    Ok(report)
+    Ok(checked)
 }
+
+#[cfg(test)]
+mod tests;

@@ -107,12 +107,19 @@ impl Sample {
         values: impl IntoIterator<Item = T>,
         note: Option<String>,
     ) -> Self {
-        let shortened = |value: T| value.as_ref().chars().take(MAX_KEPT_CHARS).collect();
+        let shortened = |value: T| shortened(value.as_ref()).to_owned();
         Self {
             location,
             values: values.into_iter().map(shortened).collect(),
             note,
         }
+    }
+}
+
+pub fn shortened(value: &str) -> &str {
+    match value.char_indices().nth(MAX_KEPT_CHARS) {
+        Some((end, _)) => &value[..end],
+        None => value,
     }
 }
 
@@ -198,11 +205,21 @@ pub struct Tally {
 }
 
 impl Tally {
-    pub fn add(&mut self, keep: usize, sample: impl FnOnce() -> Sample) {
+    pub fn add(&mut self, keep: usize, number: u64, sample: impl FnOnce() -> Sample) {
         self.count += 1;
-        if self.samples.len() < keep {
-            self.samples.push(sample());
+        let place = self
+            .samples
+            .partition_point(|sample| sample.location.number <= number);
+        if place < keep {
+            self.samples.insert(place, sample());
+            self.samples.truncate(keep);
         }
+    }
+
+    pub fn append(&mut self, keep: usize, later: Self) {
+        self.count += later.count;
+        self.samples.extend(later.samples);
+        self.samples.truncate(keep);
     }
 
     pub fn into_finding(
@@ -229,30 +246,4 @@ pub enum Place {
     Field(usize),
 }
 
-#[derive(Debug)]
-pub struct Recorder {
-    keep: usize,
-    tallies: BTreeMap<(Place, Rule), Tally>,
-}
-
-impl Recorder {
-    pub fn new(keep: usize) -> Self {
-        Self {
-            keep,
-            tallies: BTreeMap::new(),
-        }
-    }
-
-    pub fn add(&mut self, place: Place, rule: Rule, sample: impl FnOnce() -> Sample) {
-        self.tallies
-            .entry((place, rule))
-            .or_default()
-            .add(self.keep, sample);
-    }
-
-    pub fn into_tallies(self) -> impl Iterator<Item = (Place, Rule, Tally)> {
-        self.tallies
-            .into_iter()
-            .map(|((place, rule), tally)| (place, rule, tally))
-    }
-}
+pub type Tallies = BTreeMap<(Place, Rule), Tally>;

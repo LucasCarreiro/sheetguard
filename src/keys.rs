@@ -1,21 +1,33 @@
-use std::collections::hash_map::{Entry, RandomState};
-use std::collections::{HashMap, HashSet};
-use std::hash::BuildHasher;
+mod entry;
+mod table;
+mod unique;
+
+use std::hash::{BuildHasher, RandomState};
 use std::io::{self, BufRead};
 
-use crate::check::{Options, Terms, check_rows};
+use crate::check::{Checked, Options, Terms, check_rows};
 use crate::contract::{Contract, Reference, UnknownColumn, find_column};
 use crate::input::Input;
 use crate::row::{Row, Value, ValueType};
+pub use entry::Entry;
+pub use table::KeyTable;
+pub use unique::UniqueKeys;
 
-type Fingerprint = [u64; 2];
+pub const KEY_MEMORY: usize = 256 * 1024 * 1024;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Fingerprint {
+    index: u64,
+    check: u64,
+}
 
 #[derive(Debug, Default)]
-struct Fingerprinter([RandomState; 2]);
+pub struct Fingerprinter([RandomState; 2]);
 
 impl Fingerprinter {
-    fn read(&self, key: &[u8]) -> Fingerprint {
-        self.0.each_ref().map(|hasher| hasher.hash_one(key))
+    pub fn read(&self, key: &[u8]) -> Fingerprint {
+        let [index, check] = self.0.each_ref().map(|hasher| hasher.hash_one(key));
+        Fingerprint { index, check }
     }
 }
 
@@ -48,24 +60,6 @@ pub fn write_key(row: &Row, columns: &[usize], key: &mut Vec<u8>) -> Option<()> 
     Some(())
 }
 
-#[derive(Debug, Default)]
-pub struct SeenKeys {
-    fingerprinter: Fingerprinter,
-    first_positions: HashMap<Fingerprint, u64>,
-}
-
-impl SeenKeys {
-    pub fn first_position(&mut self, key: &[u8], position: u64) -> Option<u64> {
-        match self.first_positions.entry(self.fingerprinter.read(key)) {
-            Entry::Occupied(entry) => Some(*entry.get()),
-            Entry::Vacant(entry) => {
-                entry.insert(position);
-                None
-            }
-        }
-    }
-}
-
 #[derive(Debug, thiserror::Error)]
 pub enum ReferenceError {
     #[error(transparent)]
@@ -82,17 +76,18 @@ pub enum ReferenceError {
     Broken,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct KeySet {
     fingerprinter: Fingerprinter,
-    keys: HashSet<Fingerprint>,
+    keys: KeyTable,
 }
 
 impl KeySet {
     pub fn read(
-        input: Input<impl BufRead>,
+        input: Input<impl BufRead + Send>,
         contract: &Contract,
         reference: &Reference,
+        options: Options,
     ) -> Result<Self, ReferenceError> {
         let mut columns = Vec::with_capacity(reference.key.len());
         for part in &reference.key {
@@ -107,29 +102,38 @@ impl KeySet {
             }
             columns.push(column);
         }
+        let fingerprinter = Fingerprinter::default();
         let terms = Terms {
             contract,
             references: &[],
             options: Options {
                 samples: 0,
                 strict: false,
+                ..options
             },
+            wanted: Some(WantedKeys {
+                columns: &columns,
+                fingerprinter: &fingerprinter,
+            }),
         };
-        let mut set = Self::default();
-        let mut key = Vec::new();
-        let report = check_rows(input, terms, |row| {
-            if write_key(row, &columns, &mut key).is_some() {
-                set.keys.insert(set.fingerprinter.read(&key));
-            }
-        })?;
+        let Checked { report, keys } = check_rows(input, terms)?;
         if report.passed() {
-            Ok(set)
+            Ok(Self {
+                fingerprinter,
+                keys,
+            })
         } else {
             Err(ReferenceError::Broken)
         }
     }
 
     pub fn contains(&self, key: &[u8]) -> bool {
-        self.keys.contains(&self.fingerprinter.read(key))
+        self.keys.contains(self.fingerprinter.read(key))
     }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct WantedKeys<'a> {
+    pub columns: &'a [usize],
+    pub fingerprinter: &'a Fingerprinter,
 }

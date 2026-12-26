@@ -13,6 +13,7 @@ use std::io::{self, BufRead};
 use crate::csv::{Misquote, OpenQuote, ReadError, Reader, Record};
 use crate::encoding::{ByteOrderMark, DecodeError, Encoding, read_utf8, strip_byte_order_mark};
 use crate::input::Input;
+use crate::keys::KEY_MEMORY;
 use crate::table::{Table, TableError};
 use csv_column::{CsvColumn, NULL_MARKERS};
 pub use draft::Draft;
@@ -82,14 +83,14 @@ impl From<TableError> for InferError {
     }
 }
 
-pub fn infer(input: Input<impl BufRead>) -> Result<Draft, InferError> {
+pub fn infer(input: Input<impl BufRead + Send>) -> Result<Draft, InferError> {
     match input {
         Input::Csv(input) => infer_csv(input),
         Input::Parquet(file) => infer_parquet(file),
     }
 }
 
-fn infer_csv(input: impl BufRead) -> Result<Draft, InferError> {
+fn infer_csv(input: impl BufRead + Send) -> Result<Draft, InferError> {
     let (mark, input) = strip_byte_order_mark(input)?;
     if mark == Some(ByteOrderMark::Utf16) {
         return Err(InferError::Utf16);
@@ -103,7 +104,11 @@ fn infer_csv(input: impl BufRead) -> Result<Draft, InferError> {
     }
     let header = decoder.read_header(&record)?;
     let layouts = DateLayout::all();
-    let mut columns: Vec<CsvColumn> = header.iter().map(|_| CsvColumn::new(&layouts)).collect();
+    let key_memory = KEY_MEMORY / header.len();
+    let mut columns: Vec<CsvColumn> = header
+        .iter()
+        .map(|_| CsvColumn::new(&layouts, key_memory))
+        .collect();
     let mut rows = 0;
     while reader.read(&mut record)? {
         rows += 1;
@@ -132,7 +137,7 @@ fn infer_csv(input: impl BufRead) -> Result<Draft, InferError> {
         .into_iter()
         .zip(columns)
         .map(|(name, column)| column.into_draft(name, &notation, &layouts, &nulls))
-        .collect();
+        .collect::<io::Result<_>>()?;
     Ok(Draft {
         rows,
         file: FileDraft {
@@ -155,7 +160,11 @@ fn infer_parquet(file: File) -> Result<Draft, InferError> {
     let readable: Vec<usize> = (0..fields.len())
         .filter(|&field| fields[field].is_readable())
         .collect();
-    let mut columns: Vec<StoredColumn> = fields.iter().map(StoredColumn::new).collect();
+    let key_memory = KEY_MEMORY / fields.len().max(1);
+    let mut columns: Vec<StoredColumn> = fields
+        .iter()
+        .map(|field| StoredColumn::new(field, key_memory))
+        .collect();
     let mut rows = 0;
     table.read(&readable, |batch| {
         rows += batch.rows as u64;
@@ -171,7 +180,7 @@ fn infer_parquet(file: File) -> Result<Draft, InferError> {
     let mut described = Vec::new();
     let mut left_out = Vec::new();
     for (column, field) in columns.into_iter().zip(fields) {
-        match column.into_draft(field) {
+        match column.into_draft(field)? {
             Ok(draft) => described.push(draft),
             Err(reason) => left_out.push(LeftOut {
                 name: field.name.clone(),

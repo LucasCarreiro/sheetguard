@@ -11,7 +11,7 @@ pub enum Input<R> {
     Parquet(File),
 }
 
-pub fn open(path: &Path) -> io::Result<Input<impl BufRead + use<>>> {
+pub fn open(path: &Path) -> io::Result<Input<impl BufRead + Send + use<>>> {
     let mut file = File::open(path)?;
     let start = read_start(&mut file)?;
     if start != PARQUET_MARK {
@@ -25,7 +25,7 @@ pub fn open(path: &Path) -> io::Result<Input<impl BufRead + use<>>> {
     }
 }
 
-pub fn stream<R: BufRead>(mut input: R) -> io::Result<Input<impl BufRead>> {
+pub fn stream<R: BufRead + Send>(mut input: R) -> io::Result<Input<impl BufRead + Send>> {
     let start = read_start(&mut input)?;
     if start == PARQUET_MARK {
         return Err(parquet_needs_a_file());

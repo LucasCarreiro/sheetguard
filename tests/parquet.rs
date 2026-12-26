@@ -4,6 +4,7 @@ mod support;
 #[path = "support/table.rs"]
 mod table;
 
+use std::num::NonZeroUsize;
 use std::path::Path;
 
 use sheetguard::{
@@ -372,7 +373,7 @@ fn looks_up_references_in_parquet() {
         let path = write_parquet("stores.parquet", &[("id", Values::Whole(ids))], 10);
         let stores = Contract::parse("[[column]]\nname = \"id\"\ntype = \"integer\"\n").unwrap();
         Checker::new(sales.clone(), Options::default(), |reference| {
-            KeySet::read(open(&path).unwrap(), &stores, reference)
+            KeySet::read(open(&path).unwrap(), &stores, reference, Options::default())
         })
     };
     let checker = load(vec![Some(7), Some(12)]).unwrap();
@@ -489,4 +490,64 @@ type = "decimal"
 # max = 7.25
 "#
     );
+}
+
+#[test]
+fn divides_large_row_groups_without_losing_or_repeating_rows() {
+    const ROWS: usize = 150_000;
+    let contract = r#"
+[[column]]
+name = "id"
+type = "integer"
+unique = true
+
+[[column]]
+name = "code"
+type = "text"
+required = false
+pattern = '[a-z]\d+'
+"#;
+    let row_with = |row: usize| (row != 140_000).then_some(row as i64);
+    let id = |row| match row_with(row) {
+        Some(140_001) => Some(65_537),
+        id => id,
+    };
+    let code = |row: usize| match row {
+        65_536 | 65_537 | 131_073 | 149_999 => Some("?".to_owned()),
+        row if row % 7 == 0 => None,
+        row => Some(format!("c{}", row % 900)),
+    };
+    for (name, rows_per_group) in [("one_group.parquet", ROWS), ("groups.parquet", 70_000)] {
+        let path = write_parquet(
+            name,
+            &[
+                ("id", Values::Whole((1..=ROWS).map(id).collect())),
+                ("code", Values::Text((1..=ROWS).map(code).collect())),
+            ],
+            rows_per_group,
+        );
+        for (threads, key_memory) in [(1, usize::MAX), (4, 0)] {
+            let options = Options {
+                threads: NonZeroUsize::new(threads).unwrap(),
+                key_memory,
+                ..Options::default()
+            };
+            let checker =
+                Checker::new(Contract::parse(contract).unwrap(), options, |_| Err("none"));
+            let report = checker.unwrap().check(open(&path).unwrap()).unwrap();
+            assert_eq!(report.rows, ROWS as u64);
+            assert_eq!(
+                summary(&report),
+                [
+                    ("id".into(), Rule::Required, vec![140_000]),
+                    ("id".into(), Rule::Unique, vec![140_001]),
+                    (
+                        "code".into(),
+                        Rule::Pattern,
+                        vec![65_536, 65_537, 131_073, 149_999]
+                    ),
+                ]
+            );
+        }
+    }
 }

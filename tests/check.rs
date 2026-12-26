@@ -341,3 +341,32 @@ fn never_mistakes_a_read_error_for_a_result() {
         .unwrap_err();
     assert_eq!(error.to_string(), "disk removed");
 }
+
+#[test]
+fn finds_repeated_values_that_do_not_fit_in_memory() {
+    let contract = "[[column]]\nname = \"id\"\ntype = \"integer\"\nunique = true\n";
+    let last = 40_000;
+    let mut rows = vec!["id".to_owned()];
+    rows.extend((2..=last).map(|line| match line % 5_000 {
+        0 => format!("+{}", line / 5_000 * 111),
+        _ => line.to_string(),
+    }));
+    let file = rows.join("\n");
+    for (samples, expected) in [
+        (3, vec![5_000, 10_000, 15_000]),
+        (10, (1..=8).map(|time| time * 5_000).collect()),
+    ] {
+        let check = |key_memory| {
+            let options = Options {
+                key_memory,
+                ..with_samples(samples)
+            };
+            run_with(contract, &file, options)
+        };
+        let report = check(usize::MAX);
+        assert_eq!(summary(&report), [("id".into(), Rule::Unique, expected)]);
+        assert_eq!(only(&report).count, 8);
+        assert_eq!(only(&report).samples[1].values, ["+222"]);
+        assert_eq!(check(0), report);
+    }
+}

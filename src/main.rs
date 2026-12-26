@@ -1,6 +1,7 @@
 use std::borrow::Cow;
 use std::fs::File;
-use std::io::{self, Write};
+use std::io::{self, BufReader, Write};
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -13,6 +14,7 @@ use sheetguard::{
 const PASSED: u8 = 0;
 const FAILED: u8 = 1;
 const NOT_CHECKED: u8 = 2;
+const MIB: usize = 1024 * 1024;
 
 #[derive(Debug, Parser)]
 #[command(version, about = "Check CSV and Parquet files against a data contract")]
@@ -61,6 +63,20 @@ struct CheckArgs {
     references: Vec<ReferenceFile>,
     #[arg(long, help = "Treat warnings as errors")]
     strict: bool,
+    #[arg(
+        short,
+        long,
+        value_name = "N",
+        help = "Threads to use, instead of one for each processor"
+    )]
+    threads: Option<NonZeroUsize>,
+    #[arg(
+        long,
+        value_name = "MIB",
+        default_value_t = Options::default().key_memory / MIB,
+        help = "Memory for the values of unique columns; the rest goes to temporary files"
+    )]
+    key_memory: usize,
 }
 
 #[derive(Debug, Args)]
@@ -162,7 +178,7 @@ fn check(args: &CheckArgs, out: &mut impl Write) -> Result<u8, CliError> {
 
 fn write_contract(args: &InferArgs, out: &mut impl Write) -> Result<u8, CliError> {
     let draft = if is_standard_input(&args.file) {
-        stream(io::stdin().lock())
+        stream(BufReader::new(io::stdin()))
             .map_err(InferError::Io)
             .and_then(infer)
     } else {
@@ -206,9 +222,12 @@ fn prepare(args: &CheckArgs) -> Result<Checker, CliError> {
             return Err(CliError::UnknownReference(given.name.clone()));
         }
     }
+    let defaults = Options::default();
     let options = Options {
         samples: args.samples,
         strict: args.strict,
+        threads: args.threads.unwrap_or(defaults.threads),
+        key_memory: args.key_memory.saturating_mul(MIB),
     };
     let folder = args.contract.parent().unwrap_or(Path::new(""));
     Checker::new(contract, options, |reference| {
@@ -221,15 +240,25 @@ fn prepare(args: &CheckArgs) -> Result<Checker, CliError> {
             (None, Some(file)) => folder.join(file),
             (None, None) => return Err(CliError::NoReferenceFile(reference.name().to_owned())),
         };
-        read_keys(reference, &file, &folder.join(reference.contract()))
+        read_keys(
+            reference,
+            &file,
+            &folder.join(reference.contract()),
+            options,
+        )
     })
 }
 
-fn read_keys(reference: &Reference, file: &Path, contract: &Path) -> Result<KeySet, CliError> {
+fn read_keys(
+    reference: &Reference,
+    file: &Path,
+    contract: &Path,
+    options: Options,
+) -> Result<KeySet, CliError> {
     let rules = read_contract(contract)?;
     let input = open(file).map_err(|source| file_error(file, source))?;
     let name = reference.name().to_owned();
-    KeySet::read(input, &rules, reference).map_err(|error| match error {
+    KeySet::read(input, &rules, reference, options).map_err(|error| match error {
         ReferenceError::Io(source) => file_error(file, source),
         ReferenceError::Broken => CliError::BrokenReference {
             name,
@@ -270,7 +299,7 @@ fn read_contract(path: &Path) -> Result<Contract, CliError> {
 
 fn check_file(path: &Path, checker: &Checker) -> Result<Report, CliError> {
     let report = if is_standard_input(path) {
-        stream(io::stdin().lock()).and_then(|input| checker.check(input))
+        stream(BufReader::new(io::stdin())).and_then(|input| checker.check(input))
     } else {
         open(path).and_then(|input| checker.check(input))
     };

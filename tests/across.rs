@@ -62,7 +62,14 @@ fn store_reference(key: &str, contract: &str, file: &str) -> Result<Checker, Ref
     Checker::new(
         Contract::parse(&sales).unwrap(),
         Options::default(),
-        |reference| KeySet::read(Input::Csv(file.as_bytes()), &stores, reference),
+        |reference| {
+            KeySet::read(
+                Input::Csv(file.as_bytes()),
+                &stores,
+                reference,
+                Options::default(),
+            )
+        },
     )
 }
 
@@ -210,7 +217,12 @@ contract = "people.toml"
     let people = "id,manager\n1,3\n2,9\n3,\n";
     let contract = Contract::parse(contract).unwrap();
     let checker = Checker::new(contract.clone(), Options::default(), |reference| {
-        KeySet::read(Input::Csv(people.as_bytes()), &contract, reference)
+        KeySet::read(
+            Input::Csv(people.as_bytes()),
+            &contract,
+            reference,
+            Options::default(),
+        )
     })
     .unwrap();
     let report = checker.check(Input::Csv(people.as_bytes())).unwrap();

@@ -265,6 +265,43 @@ fn strict_turns_warnings_into_failures() {
 }
 
 #[test]
+fn threads_and_memory_do_not_change_the_output() {
+    let expected = stdout(&run(&["check", "-c", ORDERS_CONTRACT, ORDERS]));
+    let options = ["--threads", "3", "--key-memory", "0"];
+    let output = run(&[&["check", "-c", ORDERS_CONTRACT, ORDERS], &options[..]].concat());
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(stdout(&output), expected);
+
+    let output = run(&["check", "-c", ORDERS_CONTRACT, ORDERS, "--threads", "0"]);
+    assert_eq!(output.status.code(), Some(2));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_check_without_room_for_its_keys_is_not_a_verdict() {
+    let contract = temporary(
+        "many_keys.toml",
+        "[[column]]\nname = \"id\"\ntype = \"integer\"\nunique = true\n",
+    );
+    let ids: Vec<String> = (0..5_000).map(|id| id.to_string()).collect();
+    let file = temporary("many_keys.csv", &format!("id\n{}\n", ids.join("\n")));
+    let args = ["check", "-c", &contract, &file, "--key-memory", "0"];
+    assert_eq!(run(&args).status.code(), Some(0));
+
+    let output = sheetguard(&args)
+        .env("TMPDIR", "/no/such/folder")
+        .output()
+        .unwrap();
+    assert_eq!(
+        (output.status.code(), stdout(&output)),
+        (Some(2), "".into())
+    );
+    let message = stderr(&output);
+    let expected = format!("error: {file}: could not keep the keys in a temporary file: ");
+    assert!(message.starts_with(&expected), "{message}");
+}
+
+#[test]
 fn the_readme_shows_real_output() {
     let readme = std::fs::read_to_string("README.md").unwrap();
     for (contract, file) in [

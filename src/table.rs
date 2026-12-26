@@ -1,5 +1,6 @@
 mod cell;
 mod schema;
+mod shared_file;
 
 use std::fs::File;
 use std::io;
@@ -8,14 +9,16 @@ use std::panic::{self, AssertUnwindSafe};
 use parquet::column::reader::{ColumnReader, ColumnReaderImpl};
 use parquet::data_type::DataType;
 use parquet::errors::ParquetError;
-use parquet::file::reader::{FileReader, RowGroupReader, SerializedFileReader};
+use parquet::file::reader::{FileReader, SerializedFileReader};
 
 pub use cell::Cell;
 use cell::{Decoder, legacy_timestamp};
 pub use schema::StoredType;
 use schema::classify;
+use shared_file::SharedFile;
 
 const ROWS_PER_BATCH: usize = 1_024;
+const ROWS_PER_SLICE: usize = 64 * ROWS_PER_BATCH;
 
 #[derive(Debug, thiserror::Error)]
 pub enum TableError {
@@ -44,6 +47,10 @@ impl From<ParquetError> for TableError {
 impl TableError {
     fn damaged(problem: &str) -> Self {
         Self::Unreadable(problem.to_owned())
+    }
+
+    fn missing_rows() -> Self {
+        Self::damaged("a column has fewer rows than the others")
     }
 }
 
@@ -86,13 +93,35 @@ pub struct Batch {
     pub columns: Vec<Vec<Cell>>,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct Slice {
+    group: usize,
+    skipped: usize,
+    rows: usize,
+    first_row: u64,
+}
+
+impl Slice {
+    fn split(self) -> impl Iterator<Item = Self> + Send {
+        (0..self.rows.max(1))
+            .step_by(ROWS_PER_SLICE)
+            .map(move |skipped| Self {
+                skipped,
+                rows: ROWS_PER_SLICE.min(self.rows - skipped),
+                first_row: self.first_row.saturating_add(skipped as u64),
+                ..self
+            })
+    }
+}
+
 pub struct Table {
-    reader: SerializedFileReader<File>,
+    reader: SerializedFileReader<SharedFile>,
     fields: Vec<Field>,
 }
 
 impl Table {
     pub fn open(file: File) -> Result<Self, TableError> {
+        let file = SharedFile::new(file).map_err(TableError::Io)?;
         let reader = contain_panics(|| SerializedFileReader::new(file))?;
         let schema = reader.metadata().file_metadata().schema_descr();
         let mut fields: Vec<Field> = schema
@@ -131,55 +160,90 @@ impl Table {
         &self.fields
     }
 
+    pub fn slices(&self) -> impl Iterator<Item = Slice> + Send {
+        self.groups().flat_map(Slice::split)
+    }
+
+    fn groups(&self) -> impl Iterator<Item = Slice> + Send {
+        let mut next_row = 1;
+        (0..self.reader.num_row_groups()).map(move |group| {
+            let rows = self.reader.metadata().row_group(group).num_rows();
+            let slice = Slice {
+                group,
+                skipped: 0,
+                rows: usize::try_from(rows).unwrap_or(0),
+                first_row: next_row,
+            };
+            next_row = next_row.saturating_add(slice.rows as u64);
+            slice
+        })
+    }
+
     pub fn read(&self, fields: &[usize], mut visit: impl FnMut(&Batch)) -> Result<(), TableError> {
+        self.groups()
+            .try_for_each(|group| self.read_slice(fields, &group, &mut visit))
+    }
+
+    pub fn read_slice(
+        &self,
+        fields: &[usize],
+        slice: &Slice,
+        mut visit: impl FnMut(&Batch),
+    ) -> Result<(), TableError> {
         let leaves: Vec<&Leaf> = fields
             .iter()
             .filter_map(|&field| self.fields[field].leaf.as_ref())
             .collect();
+        let group = contain_panics(|| self.reader.get_row_group(slice.group))?;
+        if group.metadata().num_rows() < 0 {
+            return Err(TableError::damaged("a row group has a negative row count"));
+        }
+        let mut readers = contain_panics(|| {
+            let readers = leaves
+                .iter()
+                .map(|leaf| group.get_column_reader(leaf.index));
+            readers.collect::<Result<Vec<_>, _>>()
+        })?;
+        for reader in &mut readers {
+            if contain_panics(|| skip(reader, slice.skipped))? != slice.skipped {
+                return Err(TableError::missing_rows());
+            }
+        }
         let mut batch = Batch {
-            first_row: 1,
+            first_row: slice.first_row,
             rows: 0,
             columns: vec![Vec::with_capacity(ROWS_PER_BATCH); leaves.len()],
         };
-        for index in 0..self.reader.num_row_groups() {
-            let group = contain_panics(|| self.reader.get_row_group(index))?;
-            read_row_group(group.as_ref(), &leaves, &mut batch, &mut visit)?;
+        let mut levels = Vec::with_capacity(ROWS_PER_BATCH);
+        let mut left = slice.rows;
+        while left > 0 {
+            batch.rows = left.min(ROWS_PER_BATCH);
+            for ((leaf, reader), cells) in leaves.iter().zip(&mut readers).zip(&mut batch.columns) {
+                cells.clear();
+                contain_panics(|| leaf.read(reader, batch.rows, &mut levels, cells))?;
+                if cells.len() != batch.rows {
+                    return Err(TableError::missing_rows());
+                }
+            }
+            visit(&batch);
+            batch.first_row = batch.first_row.saturating_add(batch.rows as u64);
+            left -= batch.rows;
         }
         Ok(())
     }
 }
 
-fn read_row_group(
-    group: &dyn RowGroupReader,
-    leaves: &[&Leaf],
-    batch: &mut Batch,
-    visit: &mut impl FnMut(&Batch),
-) -> Result<(), TableError> {
-    let mut readers = contain_panics(|| {
-        let readers = leaves
-            .iter()
-            .map(|leaf| group.get_column_reader(leaf.index));
-        readers.collect::<Result<Vec<_>, _>>()
-    })?;
-    let mut left = usize::try_from(group.metadata().num_rows())
-        .map_err(|_| TableError::damaged("a row group has a negative row count"))?;
-    let mut levels = Vec::with_capacity(ROWS_PER_BATCH);
-    while left > 0 {
-        batch.rows = left.min(ROWS_PER_BATCH);
-        for ((leaf, reader), cells) in leaves.iter().zip(&mut readers).zip(&mut batch.columns) {
-            cells.clear();
-            contain_panics(|| leaf.read(reader, batch.rows, &mut levels, cells))?;
-            if cells.len() != batch.rows {
-                return Err(TableError::damaged(
-                    "a column has fewer rows than the others",
-                ));
-            }
-        }
-        visit(batch);
-        batch.first_row += batch.rows as u64;
-        left -= batch.rows;
+fn skip(reader: &mut ColumnReader, rows: usize) -> Result<usize, ParquetError> {
+    match reader {
+        ColumnReader::BoolColumnReader(reader) => reader.skip_records(rows),
+        ColumnReader::Int32ColumnReader(reader) => reader.skip_records(rows),
+        ColumnReader::Int64ColumnReader(reader) => reader.skip_records(rows),
+        ColumnReader::Int96ColumnReader(reader) => reader.skip_records(rows),
+        ColumnReader::FloatColumnReader(reader) => reader.skip_records(rows),
+        ColumnReader::DoubleColumnReader(reader) => reader.skip_records(rows),
+        ColumnReader::ByteArrayColumnReader(reader) => reader.skip_records(rows),
+        ColumnReader::FixedLenByteArrayColumnReader(reader) => reader.skip_records(rows),
     }
-    Ok(())
 }
 
 impl Leaf {

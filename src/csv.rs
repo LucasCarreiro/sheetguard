@@ -1,4 +1,8 @@
+mod blocks;
+
 use std::io::{self, BufRead};
+
+pub use blocks::{Block, Blocks};
 
 pub const MAX_RECORD_BYTES: usize = 4 * 1024 * 1024;
 
@@ -113,7 +117,7 @@ enum State {
     QuoteInQuoted,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Parser {
     delimiter: u8,
     state: State,
@@ -137,7 +141,9 @@ impl Parser {
 
     fn feed(&mut self, input: &[u8], record: &mut Record) -> (usize, bool) {
         let mut at = 0;
-        while let Some(&byte) = input.get(at) {
+        while record.size() <= MAX_RECORD_BYTES
+            && let Some(&byte) = input.get(at)
+        {
             match self.state {
                 State::RecordStart => match byte {
                     b'\n' if self.after_cr => {
@@ -184,23 +190,18 @@ impl Parser {
                         .iter()
                         .position(|&byte| matches!(byte, QUOTE | b'\r' | b'\n'))
                         .unwrap_or(rest.len());
-                    record.bytes.extend_from_slice(&rest[..run]);
-                    at += run;
                     if run > 0 {
+                        record.bytes.extend_from_slice(&rest[..run]);
                         self.after_cr = false;
-                    }
-                    match input.get(at) {
-                        Some(&QUOTE) => {
-                            self.after_cr = false;
-                            self.state = State::QuoteInQuoted;
-                            at += 1;
-                        }
-                        Some(&byte) => {
-                            record.bytes.push(byte);
-                            self.end_line(byte);
-                            at += 1;
-                        }
-                        None => {}
+                        at += run;
+                    } else if byte == QUOTE {
+                        self.after_cr = false;
+                        self.state = State::QuoteInQuoted;
+                        at += 1;
+                    } else {
+                        record.bytes.push(byte);
+                        self.end_line(byte);
+                        at += 1;
                     }
                 }
                 State::QuoteInQuoted if byte == QUOTE => {
@@ -320,18 +321,44 @@ mod tests {
     type Row = (u64, Vec<String>, Vec<usize>);
 
     fn read_with_buffer(input: &[u8], delimiter: u8, capacity: usize) -> Vec<Row> {
-        let mut reader = Reader::new(BufReader::with_capacity(capacity, input), delimiter);
+        let input = BufReader::with_capacity(capacity, input);
+        let (rows, _, error) = read_all(Reader::new(input, delimiter));
+        assert_eq!(error, None);
+        rows
+    }
+
+    type Outcome = (Vec<Row>, u64, Option<String>);
+
+    fn read_all<R: BufRead>(mut reader: Reader<R>) -> Outcome {
         let mut record = Record::default();
         let mut rows = Vec::new();
-        while reader.read(&mut record).unwrap() {
-            let fields = record
-                .fields()
-                .map(|field| String::from_utf8_lossy(field).into_owned())
-                .collect();
+        let error = loop {
+            match reader.read(&mut record) {
+                Ok(true) => {}
+                Ok(false) => break None,
+                Err(error) => break Some(format!("{error:?}")),
+            }
+            let shown = |field: &[u8]| String::from_utf8_lossy(field).into_owned();
             let misquoted = record.misquoted().iter().map(|(field, _)| *field).collect();
-            rows.push((record.first_line(), fields, misquoted));
+            rows.push((
+                record.first_line(),
+                record.fields().map(shown).collect(),
+                misquoted,
+            ));
+        };
+        (rows, reader.blank_lines(), error)
+    }
+
+    fn read_in_blocks(input: &[u8], delimiter: u8, size: usize) -> Outcome {
+        let mut all = Outcome::default();
+        for block in Blocks::new(input, delimiter, size) {
+            assert_eq!(all.2, None, "a block after the end");
+            let (rows, blank_lines, error) = read_all(block.unwrap().reader());
+            all.0.extend(rows);
+            all.1 += blank_lines;
+            all.2 = error;
         }
-        rows
+        all
     }
 
     fn read(input: &str) -> Vec<Row> {
@@ -540,5 +567,41 @@ mod tests {
             }
         }
         assert!(misquoted_rows > 100);
+    }
+
+    #[test]
+    fn reads_the_same_rows_when_the_file_is_cut_into_blocks() {
+        let mut random = Xorshift(0x2545_F491_4F6C_DD1D);
+        let (mut unclosed, mut misquoted) = (0, 0);
+        for _ in 0..4_000 {
+            let mut document = random_document(&mut random);
+            if random.below(3) == 0 {
+                document.truncate(random.below(document.len() + 1));
+            }
+            let whole = read_all(Reader::new(document.as_slice(), b';'));
+            unclosed += usize::from(whole.2.is_some());
+            misquoted += usize::from(whole.0.iter().any(|(_, _, fields)| !fields.is_empty()));
+            for size in [1, 2, 3, 8, 21, 4_096] {
+                assert_eq!(
+                    read_in_blocks(&document, b';', size),
+                    whole,
+                    "{:?} in blocks of {size}",
+                    String::from_utf8_lossy(&document)
+                );
+            }
+        }
+        assert!(unclosed > 100 && misquoted > 100);
+    }
+
+    #[test]
+    fn finds_the_same_oversized_row_in_blocks() {
+        for (opening, unit) in [("", "\"\";"), ("\"", "a\n")] {
+            let filler = unit.repeat(MAX_RECORD_BYTES);
+            let document = format!("a;b\n1;2\n3;{opening}{filler}{opening}\n4;5\n");
+            let whole = read_all(Reader::new(document.as_bytes(), b';'));
+            let blocks = read_in_blocks(document.as_bytes(), b';', 1 << 20);
+            assert!(whole == blocks);
+            assert!(whole.2.unwrap().starts_with("RecordTooLong { line: 3"));
+        }
     }
 }

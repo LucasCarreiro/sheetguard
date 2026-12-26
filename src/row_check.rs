@@ -1,29 +1,34 @@
 use crate::contract::{Contract, Reference, RowRule, Severity};
-use crate::keys::{KeySet, SeenKeys, write_key};
+use crate::keys::{Fingerprint, Fingerprinter, KeySet, write_key};
 use crate::layout::Binding;
 use crate::number::Overflow;
-use crate::report::{Location, Rule, Tally};
+use crate::report::Rule;
 use crate::row::Row;
 
 #[derive(Debug)]
 pub struct RowCheck<'a> {
     pub fields: Vec<usize>,
     pub severity: Severity,
-    pub tally: Tally,
     columns: &'a [usize],
     test: Test<'a>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 enum Test<'a> {
-    Unique(SeenKeys),
+    Unique,
     Reference(&'a Reference, &'a KeySet),
     Rule(&'a RowRule),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    Passed,
+    Failed(Failure),
+    Key(Fingerprint),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Failure {
-    Repeated { first: Location },
     NotFound,
     RuleBroken,
     NotComputable(Overflow),
@@ -32,7 +37,6 @@ pub enum Failure {
 impl Failure {
     pub fn note(self) -> Option<String> {
         match self {
-            Self::Repeated { first } => Some(format!("first seen in {first}")),
             Self::NotComputable(overflow) => Some(overflow.to_string()),
             Self::NotFound | Self::RuleBroken => None,
         }
@@ -45,10 +49,10 @@ impl<'a> RowCheck<'a> {
         references: &'a [KeySet],
         bindings: &[Binding],
     ) -> Vec<Self> {
-        let uniques = contract.uniques.iter().map(|unique| {
-            let test = Test::Unique(SeenKeys::default());
-            (&unique.columns, unique.severity, test)
-        });
+        let uniques = contract
+            .uniques
+            .iter()
+            .map(|unique| (&unique.columns, unique.severity, Test::Unique));
         let references = contract
             .references
             .iter()
@@ -68,7 +72,6 @@ impl<'a> RowCheck<'a> {
                 Some(Self {
                     fields: fields_of(columns, bindings)?,
                     severity,
-                    tally: Tally::default(),
                     columns,
                     test,
                 })
@@ -83,26 +86,25 @@ impl<'a> RowCheck<'a> {
         }
     }
 
-    pub fn failure(&mut self, row: &Row, location: Location, key: &mut Vec<u8>) -> Option<Failure> {
-        match &mut self.test {
-            Test::Unique(seen) => {
-                write_key(row, self.columns, key)?;
-                let number = seen.first_position(key, location.number)?;
-                Some(Failure::Repeated {
-                    first: Location { number, ..location },
-                })
-            }
-            Test::Reference(_, keys) => {
-                write_key(row, self.columns, key)?;
-                (!keys.contains(key)).then_some(Failure::NotFound)
-            }
+    pub fn is_unique(&self) -> bool {
+        matches!(self.test, Test::Unique)
+    }
+
+    pub fn apply(&self, row: &Row, fingerprinter: &Fingerprinter, key: &mut Vec<u8>) -> Outcome {
+        let failure = match self.test {
             Test::Rule(rule) => broken_rule(rule, row),
-        }
+            Test::Unique | Test::Reference(..) if write_key(row, self.columns, key).is_none() => {
+                None
+            }
+            Test::Unique => return Outcome::Key(fingerprinter.read(key)),
+            Test::Reference(_, keys) => (!keys.contains(key)).then_some(Failure::NotFound),
+        };
+        failure.map_or(Outcome::Passed, Outcome::Failed)
     }
 
     pub fn rule(&self) -> Rule {
         match self.test {
-            Test::Unique(_) => Rule::Unique,
+            Test::Unique => Rule::Unique,
             Test::Reference(..) => Rule::Reference,
             Test::Rule(_) => Rule::Condition,
         }
@@ -110,8 +112,8 @@ impl<'a> RowCheck<'a> {
 
     pub fn expectation(&self) -> String {
         match &self.test {
-            Test::Unique(_) if self.columns.len() == 1 => "repeated, but must be unique".to_owned(),
-            Test::Unique(_) => "repeated, but must be unique together".to_owned(),
+            Test::Unique if self.columns.len() == 1 => "repeated, but must be unique".to_owned(),
+            Test::Unique => "repeated, but must be unique together".to_owned(),
             Test::Reference(reference, _) => {
                 let key: Vec<&str> = reference
                     .key

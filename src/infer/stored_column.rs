@@ -1,3 +1,5 @@
+use std::io;
+
 use crate::date::Moment;
 use crate::row::Value;
 use crate::table::{Cell, Field, StoredType};
@@ -16,14 +18,14 @@ pub struct StoredColumn {
 }
 
 impl StoredColumn {
-    pub fn new(field: &Field) -> Self {
+    pub fn new(field: &Field, key_memory: usize) -> Self {
         let can_be_key = matches!(field.stored, StoredType::Text | StoredType::WholeNumber);
         Self {
             empty: 0,
             text: TextEvidence::default(),
             numbers: NumberEvidence::default(),
             moments: None,
-            keys: can_be_key.then(KeyEvidence::default),
+            keys: can_be_key.then(|| KeyEvidence::new(key_memory)),
             problem: None,
         }
     }
@@ -54,9 +56,9 @@ impl StoredColumn {
         }
     }
 
-    pub fn into_draft(self, field: &Field) -> Result<ColumnDraft, String> {
+    pub fn into_draft(self, field: &Field) -> io::Result<Result<ColumnDraft, String>> {
         if let Some(problem) = self.problem {
-            return Err(problem);
+            return Ok(Err(problem));
         }
         let kind = match field.stored {
             StoredType::Text | StoredType::Nothing => KindDraft::text(&self.text),
@@ -77,7 +79,7 @@ impl StoredColumn {
             StoredType::Date => date("YYYY-MM-DD", false, self.moments),
             StoredType::Datetime => date("YYYY-MM-DD hh:mm:ss", true, self.moments),
             StoredType::Nested | StoredType::Other(_) => {
-                return Err(format!("a contract cannot describe {}", field.stored));
+                return Ok(Err(format!("a contract cannot describe {}", field.stored)));
             }
         };
         let is_identifier = match &kind {
@@ -85,13 +87,16 @@ impl StoredColumn {
             KindDraft::Text { pattern, .. } => pattern.is_some(),
             _ => false,
         };
-        let never_repeats = self.keys.is_some_and(|keys| keys.never_repeats());
-        Ok(ColumnDraft {
+        let could_be_key = match self.keys {
+            Some(keys) if is_identifier && self.empty == 0 => keys.never_repeats()?,
+            _ => false,
+        };
+        Ok(Ok(ColumnDraft {
             name: field.name.clone(),
             empty: self.empty,
-            could_be_key: is_identifier && self.empty == 0 && never_repeats,
+            could_be_key,
             kind,
-        })
+        }))
     }
 }
 

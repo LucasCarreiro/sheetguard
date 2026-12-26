@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
+use std::io;
 
-use crate::keys::SeenKeys;
+use crate::keys::{Entry, Fingerprinter, UniqueKeys};
 use crate::number::Decimal;
 
 use super::shape::Shape;
@@ -133,30 +134,41 @@ impl TextEvidence {
 
 #[derive(Debug)]
 pub struct KeyEvidence {
-    seen: Option<SeenKeys>,
+    fingerprinter: Fingerprinter,
+    entry: Entry,
+    seen: io::Result<Option<UniqueKeys>>,
     count: u64,
 }
 
-impl Default for KeyEvidence {
-    fn default() -> Self {
+impl KeyEvidence {
+    pub fn new(memory: usize) -> Self {
         Self {
-            seen: Some(SeenKeys::default()),
+            fingerprinter: Fingerprinter::default(),
+            entry: Entry::default(),
+            seen: Ok(Some(UniqueKeys::new(memory))),
             count: 0,
         }
     }
-}
 
-impl KeyEvidence {
     pub fn add(&mut self, key: &[u8]) {
         self.count += 1;
-        if let Some(seen) = &mut self.seen
-            && seen.first_position(key, self.count).is_some()
-        {
-            self.seen = None;
+        let Ok(Some(keys)) = &mut self.seen else {
+            return;
+        };
+        self.entry.set(self.fingerprinter.read(key), self.count);
+        match keys.first_position(&self.entry) {
+            Ok(None) => {}
+            Ok(Some(_)) => self.seen = Ok(None),
+            Err(error) => self.seen = Err(error),
         }
     }
 
-    pub fn never_repeats(&self) -> bool {
-        self.seen.is_some() && self.count >= FEWEST_KEYS
+    pub fn never_repeats(self) -> io::Result<bool> {
+        let Some(keys) = self.seen? else {
+            return Ok(false);
+        };
+        let mut repeats = false;
+        keys.finish(&mut |_, _| repeats = true)?;
+        Ok(!repeats && self.count >= FEWEST_KEYS)
     }
 }

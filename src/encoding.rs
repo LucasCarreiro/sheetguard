@@ -102,9 +102,9 @@ pub enum ByteOrderMark {
     Utf16,
 }
 
-pub fn strip_byte_order_mark<R: BufRead>(
+pub fn strip_byte_order_mark<R: BufRead + Send>(
     mut input: R,
-) -> io::Result<(Option<ByteOrderMark>, impl BufRead)> {
+) -> io::Result<(Option<ByteOrderMark>, impl BufRead + Send)> {
     let mut start = Vec::with_capacity(3);
     input.by_ref().take(3).read_to_end(&mut start)?;
     let (mark, length) = match start.as_slice() {

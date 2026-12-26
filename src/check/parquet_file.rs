@@ -1,39 +1,25 @@
+use std::borrow::Cow;
 use std::fs::File;
 use std::io;
 
-use crate::check::Terms;
-use crate::check::rows::{RowChecker, SourceRow};
+use crate::check::merge::Merger;
+use crate::check::plan::Plan;
+use crate::check::rows::{Part, RowChecker, SourceRow};
+use crate::check::workers::in_order;
+use crate::check::{Checked, Terms};
 use crate::contract::{FileRules, TypeName};
 use crate::layout::{Binding, ColumnProblem, Layout};
-use crate::report::{Location, Report, Stop};
-use crate::row::{Row, Value};
+use crate::report::{Location, Report, Stop, Unit};
+use crate::row::Value;
 use crate::rules::Violation;
-use crate::table::{Batch, Cell, StoredType, Table, TableError};
+use crate::table::{Batch, Cell, Slice, StoredType, Table, TableError};
 
-pub fn check_parquet(
-    file: File,
-    terms: Terms,
-    visit: impl FnMut(&Row),
-    report: &mut Report,
-) -> io::Result<()> {
-    match check_table(file, terms, visit, report) {
-        Ok(()) => Ok(()),
-        Err(TableError::Io(error)) => Err(error),
-        Err(TableError::Unreadable(problem)) => {
-            report.stop = Some(Stop::BrokenParquet(problem));
-            Ok(())
-        }
-    }
-}
-
-fn check_table(
-    file: File,
-    terms: Terms,
-    mut visit: impl FnMut(&Row),
-    report: &mut Report,
-) -> Result<(), TableError> {
+pub fn check_parquet(file: File, terms: Terms) -> io::Result<Checked> {
     let contract = terms.contract;
-    let table = Table::open(file)?;
+    let table = match Table::open(file) {
+        Ok(table) => table,
+        Err(error) => return Ok(Report::from(stop_for(error)?).into()),
+    };
     let names: Vec<String> = table
         .fields()
         .iter()
@@ -41,10 +27,12 @@ fn check_table(
         .collect();
     let layout = Layout::resolve(&names, contract);
     if layout.bindings.is_empty() {
-        report.stop = Some(Stop::NoKnownColumn);
-        return Ok(());
+        return Ok(Report::from(Stop::NoKnownColumn).into());
     }
-    report.columns = layout.problems;
+    let mut report = Report {
+        columns: layout.problems,
+        ..Report::default()
+    };
     let (bindings, others): (Vec<Binding>, Vec<Binding>) =
         layout.bindings.into_iter().partition(|binding| {
             let field = &table.fields()[binding.field];
@@ -61,26 +49,52 @@ fn check_table(
         }));
 
     let fields: Vec<usize> = bindings.iter().map(|binding| binding.field).collect();
-    let mut checker = RowChecker::new(terms, &names, &bindings);
-    let outcome = table.read(&fields, |batch| {
+    let plan = Plan::new(terms, names, bindings, Unit::Row);
+    let mut merger = Merger::new(&plan, report);
+    in_order(
+        terms.options.threads,
+        table.slices(),
+        || RowChecker::new(&plan),
+        |checker, slice| check_slice(checker, &table, &fields, &slice),
+        |part| merger.add(part),
+    );
+    merger.finish()
+}
+
+fn stop_for(error: TableError) -> io::Result<Stop> {
+    match error {
+        TableError::Io(error) => Err(error),
+        TableError::Unreadable(problem) => Ok(Stop::BrokenParquet(problem)),
+    }
+}
+
+fn check_slice(
+    checker: &mut RowChecker,
+    table: &Table,
+    fields: &[usize],
+    slice: &Slice,
+) -> io::Result<Part> {
+    let plan = checker.plan;
+    let file = &plan.terms.contract.file;
+    let outcome = table.read_slice(fields, slice, |batch| {
         for index in 0..batch.rows {
             let source = TableRow {
                 batch,
-                fields: &fields,
+                fields,
                 index,
             };
-            report.rows += 1;
             checker.start_row();
-            for (&binding, cells) in bindings.iter().zip(&batch.columns) {
-                let cell = read_cell(&cells[index], &contract.file);
+            for (&binding, cells) in plan.bindings.iter().zip(&batch.columns) {
+                let cell = read_cell(&cells[index], file);
                 checker.check_cell(binding, cell, &source);
             }
             checker.finish_row(&source);
-            visit(checker.row());
         }
     });
-    report.findings = checker.into_findings();
-    outcome
+    Ok(Part {
+        stop: outcome.err().map(stop_for).transpose()?,
+        ..checker.take_part()
+    })
 }
 
 fn accepts(expected: TypeName, stored: &StoredType) -> bool {
@@ -112,11 +126,11 @@ impl SourceRow for TableRow<'_> {
         Location::row(self.batch.first_row + self.index as u64)
     }
 
-    fn shown(&self, field: usize) -> String {
+    fn shown(&self, field: usize) -> Cow<'_, str> {
         self.fields
             .iter()
             .position(|other| *other == field)
-            .map(|column| self.batch.columns[column][self.index].shown().into_owned())
+            .map(|column| self.batch.columns[column][self.index].shown())
             .unwrap_or_default()
     }
 }

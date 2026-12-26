@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::io;
 
 use crate::date::Moment;
 use crate::number::{Decimal, NumberFormat};
@@ -40,7 +41,7 @@ pub struct CsvColumn {
 }
 
 impl CsvColumn {
-    pub fn new(layouts: &[DateLayout]) -> Self {
+    pub fn new(layouts: &[DateLayout], key_memory: usize) -> Self {
         let numbers = (0..NUMBER_FORMATS.len()).map(|format| NumberTrial {
             format,
             is_whole: true,
@@ -56,7 +57,7 @@ impl CsvColumn {
             numbers: numbers.collect(),
             dates: dates.collect(),
             text: TextEvidence::default(),
-            keys: KeyEvidence::default(),
+            keys: KeyEvidence::new(key_memory),
             has_leading_zeros: false,
             has_signs: false,
             separated_number: None,
@@ -173,7 +174,7 @@ impl CsvColumn {
         notation: &Notation,
         layouts: &[DateLayout],
         nulls: &BTreeSet<usize>,
-    ) -> ColumnDraft {
+    ) -> io::Result<ColumnDraft> {
         let is_whole = self
             .number_trial(notation.numbers)
             .is_some_and(|trial| trial.is_whole);
@@ -196,13 +197,14 @@ impl CsvColumn {
             KindDraft::Text { pattern, .. } => pattern.is_some(),
             _ => false,
         };
-        let never_repeats = empty == 0 && !has_marker_text && self.keys.never_repeats();
-        ColumnDraft {
+        let could_be_key =
+            is_identifier && empty == 0 && !has_marker_text && self.keys.never_repeats()?;
+        Ok(ColumnDraft {
             name,
             empty,
-            could_be_key: is_identifier && never_repeats,
+            could_be_key,
             kind,
-        }
+        })
     }
 
     fn date_draft(&self, notation: &Notation, layouts: &[DateLayout]) -> Option<KindDraft> {
