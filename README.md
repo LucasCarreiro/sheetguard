@@ -394,11 +394,11 @@ A file is divided between all processors, and the report is the same with any nu
 
 | 10 million rows | Checks | Threads | Time | Peak memory |
 | --- | --- | ---: | ---: | ---: |
-| CSV, 661 MiB | 9 columns and one rule | 1 | 6.61 s | 18 MiB |
-| CSV, 661 MiB | 9 columns and one rule | 2 | 3.62 s | 19 MiB |
-| CSV, 661 MiB | the same and a unique column | 2 | 5.99 s | 309 MiB |
-| CSV, 661 MiB | the same, with `--key-memory 32` | 2 | 5.76 s | 62 MiB |
-| Parquet, 308 MiB | 9 columns and one rule | 2 | 3.05 s | 26 MiB |
+| CSV, 661 MiB | 9 columns and one rule | 1 | 7.34 s | 18 MiB |
+| CSV, 661 MiB | 9 columns and one rule | 2 | 3.81 s | 18 MiB |
+| CSV, 661 MiB | the same and a unique column | 2 | 5.88 s | 277 MiB |
+| CSV, 661 MiB | the same, with `--key-memory 32` | 2 | 5.96 s | 52 MiB |
+| Parquet, 308 MiB | 9 columns and one rule | 2 | 3.10 s | 26 MiB |
 
 These are the fastest of three runs on a virtual machine with two Intel Xeon processors at 2.10 GHz. [benchmark/run.py](benchmark/run.py) writes the same files and measures them on your machine, on Linux or macOS:
 

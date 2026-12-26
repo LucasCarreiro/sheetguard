@@ -192,7 +192,7 @@ The Parquet library reads files through clones of a file handle, and clones shar
 
 `unique` remembers every value of a column. The first version used the hash map of the standard library, which doubles its table when it fills up. On 20 million distinct values it took 1.3 GiB. A limit on the number of keys was not enough either: the tables left behind by each doubling were holes that the allocator could not reuse, and a limit of 256 MiB became a peak of 327.
 
-It was replaced by [extendible hashing](https://en.wikipedia.org/wiki/Extendible_hashing): the table is a list of segments of 48 KiB and a full segment is split in two. Growing costs one segment, nothing else moves, and the limit is a number of segments.
+It was replaced by [extendible hashing](https://en.wikipedia.org/wiki/Extendible_hashing): the table is a list of segments of 48 KiB and a full segment is split in two. Growing costs one segment, nothing else moves, and the limit is a number of segments. The full segment is emptied and used again instead of being freed. Memory freed by one thread is not always available to the others, and with four threads that alone took the peak from 304 to 438 MiB.
 
 When the limit is reached, segments that still have room go on receiving keys. A key that belongs to a full segment is written to one of 16 temporary files, chosen by other bits of its fingerprint. After the last row the table is dropped and each file is read back into a new one. If a file has too many keys for that, it is divided again in the same way.
 
@@ -200,7 +200,7 @@ The result is exact for two reasons. A segment that filled up never has room aga
 
 By then the rows are long gone, so each key travels with the text that the report would show. This makes the files larger, 45 bytes for each order number of the benchmark. The alternative was a second look at the original file, which standard input does not allow.
 
-The limit is about the tables. Buffers and partial results add some tens of MiB, depending on the number of threads. The keys of a `[[reference]]` stay in memory without a limit, since lists of stores or products are usually much smaller than the file being checked.
+The limit is about the tables. Buffers and partial results add about 10 MiB for each thread. The keys of a `[[reference]]` stay in memory without a limit, since lists of stores or products are usually much smaller than the file being checked.
 
 Merging keys is done by one thread at a time, and it is the other step that limits the speed on machines with many processors: 160 to 200 ns for each key in the 3 million row file, where the rest of the work on a row takes about 860 ns.
 

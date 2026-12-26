@@ -109,15 +109,17 @@ def row(case: Case, rows: int, seconds: float, peak: int) -> str:
 
 
 def describe_machine() -> str:
-    model = platform.processor() or platform.machine()
-    information = Path("/proc/cpuinfo")
-    if information.exists():
-        for line in information.read_text().splitlines():
-            if line.startswith("model name"):
-                model = line.split(":", 1)[1].strip()
-                break
+    information: dict[str, str] = {}
+    if Path("/proc/cpuinfo").exists():
+        for line in Path("/proc/cpuinfo").read_text().splitlines():
+            name, _, value = line.partition(":")
+            information.setdefault(name.strip(), value.strip())
+    model = information.get("model name") or platform.processor() or platform.machine()
+    processors = f"{os.cpu_count()} processors"
+    if "cpu cores" in information:
+        processors += f" ({information['cpu cores']} cores)"
     rust = subprocess.run(["rustc", "--version"], capture_output=True, text=True, check=True)
-    return f"{model}, {os.cpu_count()} processors, {platform.system()}, {rust.stdout.strip()}"
+    return f"{model}, {processors}, {platform.system()}, {rust.stdout.strip()}"
 
 
 if __name__ == "__main__":
