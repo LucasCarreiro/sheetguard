@@ -2,6 +2,8 @@
 
 sheetguard checks a CSV or Parquet file against a written contract before the file reaches a database or a dashboard. It lists every broken rule with the line, the column, the value and the reason, and its exit status can stop a pipeline. Rules can look at one cell, at several columns of a row, at the whole file or at another file.
 
+It can also compare a delivery with the one before it, because a file can meet its contract and still be wrong. Reports come as text, JSON, JUnit or HTML.
+
 It is aimed at the exports that business systems really produce: semicolons, decimal commas, day-first dates, Windows-1252 text. It can also write the first version of the contract from a file you trust. Large files are split between processors: 10 million rows take under 4 seconds on two of them.
 
 ```console
@@ -233,6 +235,7 @@ A contract is strict until it says otherwise. Every column must exist and have a
 | `pattern` | `text` | Regular expression that must match the whole cell |
 | `one_of` | `text` | List of accepted values |
 | `unique` | all | `true` refuses a value that already appeared in the file |
+| `compare` | all | `false` leaves the column out of `sheetguard compare` |
 | `severity` | all | `"error"` by default; `"warning"` reports the problems of this column without failing the file |
 
 A misspelled option, or one that does not fit the column type, is an error with its line in the contract.
@@ -388,6 +391,76 @@ A rule needs values to decide. When an empty cell leaves the condition undecided
 
 Warnings are listed but do not change the exit status. A file that only has warnings is marked `WARN`. With `--strict` they count as errors.
 
+## Comparing two deliveries
+
+A store that sent nothing, prices that arrived in cents, a column that is suddenly empty: each row still meets the contract. `compare` reads two deliveries of the same file and shows what changed between them. Both files below pass `check`.
+
+```console
+$ sheetguard compare --contract examples/receipts.toml examples/receipts_july_06.csv examples/receipts_july_13.csv
+DRIFT  examples/receipts_july_13.csv
+       compared with examples/receipts_july_06.csv by examples/receipts.toml, 4 changes found
+
+store (column 3)
+  no longer there: 1 value
+    "4"  20.3% before, none now
+
+unit_price (column 6)
+  higher than before: 97.5% were below 27.7, 63.7% are now
+    before  1.37 to 27.71, median 6.32, mean 9.4808, 36 different values
+    now     1.37 to 2771, median 14.6, mean 358.7881, 70 different values
+
+discount (column 7)
+  empty more often: 61.9% of the cells before, 98.4% now
+
+payment (column 8)
+  not seen before: 1 value
+    "app"  none before, 19.1% now
+```
+
+The first file is the one known to be right. The contract tells how to read both. Its rules are not checked and rows with a wrong number of fields are left out, so `compare` comes after `check` and does not replace it. One of the files can be CSV and the other Parquet.
+
+| Compared | Reported when |
+| --- | --- |
+| Rows | Their number changed by 30% or more, or the rows are the same as before, in any order |
+| Empty and unreadable cells | Their share of the column changed by 5 points or more |
+| Values, in columns with up to 1,000 different ones | A value with 1% of the column or more disappeared or is new, or 10% of the values moved from some values to others |
+| Size of numbers, length of texts | The share of values below some limit changed by 10 points or more |
+| Dates | The period they cover doubled or halved, by a week or more |
+
+Being large is not enough. Apart from the period of the dates, a change is reported only if chance would explain it less than once in a thousand times, so small files do not raise alarms for a few rows. Columns marked as `unique` are compared only by their empty and unreadable cells.
+
+The limits, in percent, can be written in the contract:
+
+```toml
+[compare]
+rows = 30
+empty = 5
+shift = 10
+value = 1
+same_rows = "reject"
+```
+
+These are the defaults. `same_rows = "allow"` is for files that may stay the same for days, such as a list of stores. In a `[[column]]`, `compare = false` leaves it out, which suits numbers that always grow. `check` ignores all of these.
+
+## Reports
+
+`--output` writes a report to a file and can be repeated. `--format` changes what is printed.
+
+```console
+sheetguard check --contract sales.toml --output report.xml --output report.html sales.csv
+sheetguard check --contract sales.toml --format json sales.csv
+```
+
+| Extension | Format | For |
+| --- | --- | --- |
+| `.xml` | `junit` | CI services. Each column and rule of the contract is a test, with the same name every day |
+| `.json` | `json` | Other programs |
+| `.html` | `html` | People. One page, without scripts, that can be sent by e-mail |
+
+[docs/reports.md](docs/reports.md) describes the fields. This is the HTML page of the comparison above:
+
+![HTML report with four changes: a store that disappeared, higher prices, more empty discounts and a new form of payment](docs/comparison.png)
+
 ## Large files
 
 A file is divided between all processors, and the report is the same with any number of them. Memory does not grow with the file.
@@ -406,7 +479,7 @@ These are the fastest of three runs on a virtual machine with two Intel Xeon pro
 python3 benchmark/run.py
 ```
 
-All the results, with 30 million rows too, are in [docs/benchmark.md](docs/benchmark.md).
+Comparing the CSV with the Parquet file takes 11.19 s and 28 MiB with two threads. All the results, with 30 million rows too, are in [docs/benchmark.md](docs/benchmark.md).
 
 `unique` has to remember every value it has seen. These values take up to 256 MiB, or what `--key-memory` says, and the rest goes to temporary files that are deleted at the end. `--threads N` sets the number of threads.
 
@@ -416,15 +489,15 @@ All the results, with 30 million rows too, are in [docs/benchmark.md](docs/bench
 | --- | --- |
 | 0 | Every file meets the contract, perhaps with warnings |
 | 1 | At least one file breaks it |
-| 2 | The contract, a file or a reference could not be used, or there was no room for temporary files |
+| 2 | The contract, a file or a reference could not be used, a report could not be written or there was no room for temporary files |
 
-`infer` ends with 0 when it wrote a contract and 2 when it did not.
+`compare` ends with 0 when nothing important changed, 1 when something did and 2 when the files could not be compared. `infer` ends with 0 when it wrote a contract and 2 when it did not.
 
 Several files can be checked in one run, and `-` reads CSV from standard input. `--samples N` sets how many failing lines are shown for each rule; the counts always cover the whole file.
 
 ## How it works
 
-CSV is cut into blocks of 1 MiB that end where a row ends, even when cells contain line breaks. Parquet is cut into slices of 65,536 rows. Threads check these pieces and the partial results are merged in the order of the file. Only counters, a few samples and a 128-bit fingerprint for each key are kept. Numbers are compared and calculated as exact decimals, never as floating point. The reasoning behind these choices is in [docs/design.md](docs/design.md).
+CSV is cut into blocks of 1 MiB that end where a row ends, even when cells contain line breaks. Parquet is cut into slices of 65,536 rows. Threads check these pieces and the partial results are merged in the order of the file. Only counters, a few samples and a 128-bit fingerprint for each key are kept. Numbers are compared and calculated as exact decimals, never as floating point. `compare` summarizes each column in the same pass: counts of values, a histogram of sizes, and a sum of row fingerprints that shows when the rows are the same. The reasoning behind these choices is in [docs/design.md](docs/design.md).
 
 ## Limitations
 
@@ -435,6 +508,7 @@ CSV is cut into blocks of 1 MiB that end where a row ends, even when cells conta
 - Uniqueness is checked inside each file, not across the files of one run.
 - The keys of a `[[reference]]` have to fit in memory.
 - `infer` uses one processor.
+- `compare` looks at one column at a time and needs both files. It cannot keep a summary of the first one.
 - In CSV, two-digit years, fractions of a second and time zones are not supported.
 - A quote that is never closed ends the check at that point, because the rest of the file can no longer be split into rows safely.
 
@@ -446,7 +520,7 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
-The test suite compares the CSV reader with the `csv` crate on generated documents, checks the same data as CSV and as Parquet and expects the same verdict, and makes sure that hundreds of generated files meet the contract inferred from them. Random files, many of them broken, must give the same report with any number of threads, any block size and almost no memory for keys. It also checks that the output shown in this file is what the program prints. The Parquet files in `tests/data` were written by PyArrow and DuckDB with [tests/data/write.py](tests/data/write.py).
+The test suite compares the CSV reader with the `csv` crate on generated documents, checks the same data as CSV and as Parquet and expects the same verdict, and makes sure that hundreds of generated files meet the contract inferred from them. Random files, many of them broken, must give the same report with any number of threads, any block size and almost no memory for keys. Files drawn from the same source must almost never be reported as different. It also checks that the output shown in this file and in the guide to the reports is what the program prints. The Parquet files in `tests/data` were written by PyArrow and DuckDB with [tests/data/write.py](tests/data/write.py).
 
 ## License
 

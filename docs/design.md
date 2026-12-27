@@ -210,6 +210,76 @@ Each thread holds one block of CSV, and Parquet columns are decoded 1,024 rows a
 
 Keys are the exception, up to the limit described above. `infer` uses the same table while it looks for a column that never repeats, and forgets the keys of a column at its first repetition.
 
+### One list of problems for every format
+
+Text, JSON, JUnit and HTML could each walk through the result of a check and describe it. They would soon disagree about what counts as a problem. Instead, the result is first turned into one list, where a missing column, a file that ends early and a value out of range have the same shape: a rule, the columns, a message, a count and samples. Each format only decides how to show that list. A program that reads the JSON needs one loop, whatever went wrong.
+
+The formats have no date and no duration. Two runs over the same files can then be compared byte by byte, which is also how the tests know that the number of threads does not matter.
+
+The file for a report is created before the contract is read. A path that cannot be written is found out in the first second and not after ten minutes, and a run that ends early leaves an empty file, never the report of the day before. The format comes from the extension, and other extensions are refused. An option that took any name would one day write a report over `sales.csv`.
+
+### What is a test in JUnit
+
+The obvious mapping is one failed test for each problem. But then the names of the tests change with the data, a good file has no tests, and a CI service cannot say since when something fails. Here the tests are what the contract asks for: the structure of the file, each column, each key, reference and rule. A good and a bad file have the same tests.
+
+This raises a question that text can leave open. When a file ends in the middle of a quoted cell, a column without failures so far has not passed, since the rest of it was never seen. It is reported as skipped, and so is a rule that needs a missing column.
+
+JUnit has no warnings. A test with warnings passes, as the exit status does, and the text goes to `system-out`.
+
+### A page that shows hostile text
+
+The HTML report shows text from a file nobody trusts, and it will be opened by people in their mail. All text goes through one function that escapes it, and a content security policy in the page forbids scripts and anything from the network. Either one stops a script on its own. A test uses markup in file names and values.
+
+### What `compare` compares
+
+A contract says what is always true. It cannot say that store 12 sells something every day, or that a third of the sales have a discount. Comparing with a delivery that was right finds these cases without anyone writing them down.
+
+Two programs could be asked "what changed?":
+
+- **Which rows changed**, joining both files by a key. Right for two versions of the same table and useless here, because the sales of today are all different from the sales of yesterday.
+- **Whether both files look like the same kind of file.** This is what `compare` does, column by column.
+
+Each column is summarized while it is read: empty and unreadable cells, the count of each value up to 1,000 values, and a histogram of sizes. Text uses its length as its size. The summaries of the pieces of a file are added together, so the reading in parallel described above works without changes. Everything in a summary is a count, a sum or a limit, and the order of the pieces makes no difference.
+
+The rules of the contract are not checked, only the types. The previous file was already checked, and repeating its failures would hide the changes.
+
+### A histogram in three digits
+
+Comparing two columns of prices needs their distributions, and keeping every value would take as much memory as the file. Sketches such as t-digest or KLL solve this with small random or approximate structures, whose result depends on the order of the data or on a seed. A report that changes between runs was already ruled out.
+
+The histogram here groups numbers by their first three digits and their power of ten: 19.99 and 19.9 go to the same group, 1,234,567 goes to 1,230,000. The error is below 1% at any size, there are at most 900 groups for each power of ten, and adding two histograms is adding their counts. No floating point is involved, so every machine agrees about the group of a number.
+
+The limits of the groups are also numbers a person can read, which leads to the message. The two-sample [Kolmogorov-Smirnov distance](https://en.wikipedia.org/wiki/Kolmogorov%E2%80%93Smirnov_test) is the largest difference between two cumulative distributions, and the place where it happens says what it means: "97.5% were below 27.7, 63.7% are now".
+
+### Large enough, and not by chance
+
+There are two ways to be wrong. With ten million rows, any difference at all is statistically significant: the authors of Evidently measured that the usual test reports a [shift of 0.5%](https://evidentlyai.com/blog/data-drift-detection-large-datasets) from 100,000 rows on. With fifty rows, a store that usually has two sales can have none.
+
+So a change has to pass two tests. It must be **large**, by a limit the contract can set in plain percentages. And it must be **unlikely by chance**, less than one in a thousand:
+
+| Change | Large | Unlikely by chance |
+| --- | --- | --- |
+| Rows | Difference in percent | Poisson counts |
+| Empty cells, mix of values | Share of the cells that changed place | Two-sample chi-squared, with rare values put together |
+| Size of numbers, length of texts | Kolmogorov-Smirnov distance | Its limit for two samples |
+| A value in only one file | Share it had | If its rows had been dealt at random between the two files, all of them falling on one side |
+
+The last line took two attempts. The first version asked how likely it is to miss a value that has 5% of the rows, using the share seen in the first file as if it were exact. On pairs of files of 100 rows drawn from the same source, it reported a change in 116 of 1,000. A share measured in 100 rows is itself uncertain, and in a column with 40 stores there are 40 chances to be wrong. Now both files are treated alike and the limit is divided by the number of different values. The same experiment gives 3 in 1,000, and a shorter version of it is among the tests.
+
+The price is that small files hide some changes. Between two files of the same size, a value has to appear at least 10 times, or 16 in a column with 40 values, before its absence means anything. In a short file where nearly every value is different, replacing all of them can go unnoticed.
+
+These tests assume that rows are independent. Real rows are not, since one customer buys five things at once. The result is a filter against noise and not a proof, which is why no probability is shown.
+
+### One change, one message
+
+A store that disappears also makes the share of every other store grow. Reported one by one, that is a page of changes with one cause. The mix is therefore calculated only among the values present in both files, after setting aside the ones that disappeared or are new.
+
+The same store also moves the distribution of the store numbers. When the values explain at least as much as the distribution, only the values are reported. Decimal columns work the other way around: if a third of the prices arrive in cents, "higher than before" is the news, and a list of prices never seen before is not.
+
+### The same file twice
+
+A common mistake is to send yesterday's file with a new name, and it would look perfectly stable. Each row is turned into a 128-bit fingerprint like the ones used for keys, and the fingerprints of a file are added up. Addition does not depend on order, so a file sorted in another way, or converted to Parquet, still has the same sum.
+
 ### Contract format
 
 TOML has native dates, literal strings that suit regular expressions, and an unambiguous syntax. YAML was the alternative and was dropped for its implicit conversions: many parsers read an unquoted `NO` as false, which is a bad surprise in a list of accepted country codes.
@@ -222,6 +292,6 @@ A file that breaks the contract (1) and a check that could not run or had no sou
 
 ## Not covered yet
 
-- Machine-readable output
-- Comparing two deliveries of the same file
 - `infer` with more than one thread
+- Keeping the summary of a delivery, to compare without the old file
+- Comparing values that go together, such as the mix of products within each store

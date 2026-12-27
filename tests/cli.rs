@@ -413,6 +413,36 @@ fn a_comparison_that_did_not_happen_is_not_a_result() {
 }
 
 #[test]
+fn the_guide_to_the_reports_shows_real_output() {
+    let guide = std::fs::read_to_string("docs/reports.md").unwrap();
+    let outputs = [
+        run(&["check", "-c", ORDERS_CONTRACT, ORDERS, "-f", "json"]),
+        run(&["check", "-c", ORDERS_CONTRACT, ORDERS, "-f", "junit"]),
+        run(&[
+            "compare",
+            "-c",
+            RECEIPTS_CONTRACT,
+            RECEIPTS,
+            LATER_RECEIPTS,
+            "-f",
+            "json",
+        ]),
+    ]
+    .map(|output| stdout(&output));
+    let blocks = guide.split("```").skip(1).step_by(2);
+    let shown: Vec<&str> = blocks
+        .filter_map(|block| block.strip_prefix("json\n").or(block.strip_prefix("xml\n")))
+        .collect();
+    assert!(shown.len() >= 3);
+    for block in shown {
+        assert!(
+            outputs.iter().any(|output| output.contains(block)),
+            "nothing prints this:\n{block}"
+        );
+    }
+}
+
+#[test]
 fn the_readme_shows_real_output() {
     let readme = std::fs::read_to_string("README.md").unwrap();
     for (contract, file) in [
@@ -429,6 +459,18 @@ fn the_readme_shows_real_output() {
             "README.md should contain:\n{shown}"
         );
     }
+    let args = [
+        "compare",
+        "--contract",
+        RECEIPTS_CONTRACT,
+        RECEIPTS,
+        LATER_RECEIPTS,
+    ];
+    let shown = format!("$ sheetguard {}\n{}", args.join(" "), stdout(&run(&args)));
+    assert!(
+        readme.contains(&shown),
+        "README.md should contain:\n{shown}"
+    );
     let draft = stdout(&run(&["infer", SHIPMENTS]));
     let shown = format!("$ sheetguard infer {SHIPMENTS}\n{draft}");
     assert!(

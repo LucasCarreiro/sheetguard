@@ -16,6 +16,9 @@
 - Files are checked by all processors, or by the number given in `--threads`. The report is always the same.
 - `--key-memory` limits the memory used by `unique`. Values beyond it go to temporary files.
 - A benchmark that writes its own data: `benchmark/run.py`.
+- Reports in JSON, JUnit and HTML, printed with `--format` or written to files with `--output`.
+- `sheetguard compare`: what changed between two deliveries of the same file, such as values that disappeared, a different distribution, more empty cells or the same rows sent twice. A change must be large and unlikely by chance.
+- `[compare]` in the contract, with the limits of a normal change, and `compare = false` for a column.
 - `severity = "warning"` on columns and rules, and `--strict` to treat warnings as errors.
 
 ### Changed
