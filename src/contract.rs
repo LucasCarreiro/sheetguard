@@ -78,6 +78,11 @@ pub enum ContractProblem {
     RepeatedColumn(String),
     #[error("`{0}` is empty")]
     Blank(&'static str),
+    #[error("`{option}` must be a percentage{}", up_to(.most))]
+    Percentage {
+        option: &'static str,
+        most: Option<u32>,
+    },
     #[error("`columns` and `key` must list the same number of columns")]
     KeyLength,
     #[error("`{option}`: {error}")]
@@ -92,6 +97,13 @@ pub enum ContractProblem {
 pub struct UnknownColumn {
     pub name: String,
     pub lookalike: Option<String>,
+}
+
+fn up_to(most: &Option<u32>) -> String {
+    match most {
+        Some(most) => format!(" from 0 to {most}"),
+        None => ", 0 or more".to_owned(),
+    }
 }
 
 fn suggestion(lookalike: &Option<String>) -> String {
@@ -147,9 +159,18 @@ pub enum Severity {
     Warning,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SameRows {
+    #[default]
+    Reject,
+    Allow,
+}
+
 #[derive(Debug, Clone)]
 pub struct Contract {
     pub(crate) file: FileRules,
+    pub(crate) compare: CompareRules,
     pub(crate) columns: Vec<Column>,
     pub(crate) uniques: Vec<Unique>,
     pub(crate) references: Vec<Reference>,
@@ -174,16 +195,50 @@ impl FileRules {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct CompareRules {
+    pub rows: f64,
+    pub empty: f64,
+    pub shift: f64,
+    pub value: f64,
+    pub same_rows: SameRows,
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct Column {
     pub name: String,
     pub required: bool,
+    pub is_compared: bool,
     pub severity: Severity,
     pub type_name: TypeName,
     pub kind: Kind,
 }
 
 impl Column {
+    fn type_only(&self) -> Self {
+        let kind = match &self.kind {
+            Kind::Text(_) => Kind::Text(TextRules {
+                length: Bounds::NONE,
+                pattern: None,
+                one_of: None,
+            }),
+            Kind::Integer(_) => Kind::Integer(Bounds::NONE),
+            Kind::Decimal { .. } => Kind::Decimal {
+                bounds: Bounds::NONE,
+                max_decimals: None,
+            },
+            Kind::Date { pattern, .. } => Kind::Date {
+                pattern: pattern.clone(),
+                bounds: Bounds::NONE,
+            },
+        };
+        Self {
+            required: false,
+            kind,
+            ..self.clone()
+        }
+    }
+
     pub fn value_type(&self) -> ValueType {
         match self.type_name {
             TypeName::Text => ValueType::Text,
@@ -278,6 +333,13 @@ pub(crate) struct Bound<T> {
     pub shown: String,
 }
 
+impl<T> Bounds<T> {
+    const NONE: Self = Self {
+        min: None,
+        max: None,
+    };
+}
+
 impl<T: Ord> Bounds<T> {
     pub fn contains(&self, value: &T) -> bool {
         self.min.as_ref().is_none_or(|min| *value >= min.value)
@@ -315,6 +377,16 @@ impl Contract {
 
     pub fn references(&self) -> &[Reference] {
         &self.references
+    }
+
+    pub(crate) fn types_only(&self) -> Self {
+        Self {
+            columns: self.columns.iter().map(Column::type_only).collect(),
+            uniques: Vec::new(),
+            references: Vec::new(),
+            rules: Vec::new(),
+            ..self.clone()
+        }
     }
 }
 

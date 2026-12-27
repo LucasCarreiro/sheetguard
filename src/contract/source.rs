@@ -7,8 +7,8 @@ use toml::value::{Datetime, Value};
 
 use super::across::{RawReference, RawRule, RawUnique};
 use super::{
-    Bound, Bounds, Column, ColumnOrder, Contract, ContractProblem, ExtraColumns, FileRules, Kind,
-    Pattern, Severity, TextRules, TypeName, Unique,
+    Bound, Bounds, Column, ColumnOrder, CompareRules, Contract, ContractProblem, ExtraColumns,
+    FileRules, Kind, Pattern, SameRows, Severity, TextRules, TypeName, Unique,
 };
 use crate::date::{DatePattern, Moment, PatternError};
 use crate::encoding::Encoding;
@@ -21,6 +21,8 @@ const MAX_FLOAT_DIGITS: usize = 15;
 pub struct RawContract {
     #[serde(default)]
     file: RawFile,
+    #[serde(default)]
+    compare: RawCompare,
     #[serde(default, rename = "column")]
     columns: Vec<RawColumn>,
     #[serde(default, rename = "unique")]
@@ -44,14 +46,26 @@ struct RawFile {
     min_rows: Option<u64>,
 }
 
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+struct RawCompare {
+    rows: Option<Spanned<f64>>,
+    empty: Option<Spanned<f64>>,
+    shift: Option<Spanned<f64>>,
+    value: Option<Spanned<f64>>,
+    same_rows: SameRows,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawColumn {
     name: Spanned<String>,
     #[serde(rename = "type")]
     kind: TypeName,
-    #[serde(default = "required_by_default")]
+    #[serde(default = "yes")]
     required: bool,
+    #[serde(default = "yes")]
+    compare: bool,
     #[serde(default)]
     unique: bool,
     #[serde(default)]
@@ -66,7 +80,7 @@ struct RawColumn {
     one_of: Option<Spanned<Vec<String>>>,
 }
 
-fn required_by_default() -> bool {
+fn yes() -> bool {
     true
 }
 
@@ -92,6 +106,7 @@ impl RawContract {
             return Err(located(0..0, ContractProblem::NoColumns));
         }
         let file = self.file.build()?;
+        let compare = self.compare.build()?;
         let mut columns: Vec<Column> = Vec::with_capacity(self.columns.len());
         let mut uniques = Vec::new();
         for raw in self.columns {
@@ -125,6 +140,7 @@ impl RawContract {
             .collect::<Result<_, _>>()?;
         Ok(Contract {
             file,
+            compare,
             columns,
             uniques,
             references,
@@ -165,6 +181,37 @@ impl RawFile {
             extra_columns: self.extra_columns,
             min_rows: self.min_rows.unwrap_or(1),
         })
+    }
+}
+
+impl RawCompare {
+    fn build(self) -> Result<CompareRules, Located> {
+        Ok(CompareRules {
+            rows: read_percentage("rows", self.rows, 30.0, None)?,
+            empty: read_percentage("empty", self.empty, 5.0, Some(100))?,
+            shift: read_percentage("shift", self.shift, 10.0, Some(100))?,
+            value: read_percentage("value", self.value, 1.0, Some(100))?,
+            same_rows: self.same_rows,
+        })
+    }
+}
+
+fn read_percentage(
+    option: &'static str,
+    given: Option<Spanned<f64>>,
+    default: f64,
+    most: Option<u32>,
+) -> Result<f64, Located> {
+    let Some(given) = given else {
+        return Ok(default / 100.0);
+    };
+    let percentage = *given.get_ref();
+    let highest = most.map_or(f64::MAX, f64::from);
+    if (0.0..=highest).contains(&percentage) {
+        Ok(percentage / 100.0)
+    } else {
+        let problem = ContractProblem::Percentage { option, most };
+        Err(located(given.span(), problem))
     }
 }
 
@@ -236,6 +283,7 @@ impl RawColumn {
         Ok(Column {
             name: self.name.into_inner(),
             required: self.required,
+            is_compared: self.compare,
             severity: self.severity,
             type_name: self.kind,
             kind,

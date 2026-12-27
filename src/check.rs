@@ -11,7 +11,8 @@ use std::thread::available_parallelism;
 
 use crate::contract::{Contract, Reference, Severity};
 use crate::input::Input;
-use crate::keys::{KEY_MEMORY, KeySet, KeyTable, WantedKeys};
+use crate::keys::{Fingerprinter, KEY_MEMORY, KeySet, KeyTable, WantedKeys};
+use crate::profile::Profile;
 use crate::report::{Report, Stop};
 
 const BLOCK_BYTES: usize = 1024 * 1024;
@@ -80,6 +81,7 @@ impl Checker {
             references: &self.references,
             options: self.options,
             wanted: None,
+            profiler: None,
         }
     }
 }
@@ -90,12 +92,14 @@ pub struct Terms<'a> {
     pub references: &'a [KeySet],
     pub options: Options,
     pub wanted: Option<WantedKeys<'a>>,
+    pub profiler: Option<&'a Fingerprinter>,
 }
 
 #[derive(Debug, Default)]
 pub struct Checked {
     pub report: Report,
     pub keys: KeyTable,
+    pub profile: Option<Profile>,
 }
 
 impl From<Report> for Checked {

@@ -1,3 +1,4 @@
+mod change;
 mod html;
 mod json;
 mod junit;
@@ -8,6 +9,7 @@ mod text;
 
 use std::io::{self, Write};
 
+use crate::compare::Drift;
 use crate::contract::Contract;
 use crate::report::Report;
 
@@ -45,6 +47,25 @@ impl CheckRun<'_> {
     fn verdict(&self) -> Verdict {
         let verdicts = self.files.iter().map(CheckedFile::verdict);
         verdicts.max().unwrap_or(Verdict::Passed)
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct CompareRun<'a> {
+    pub contract_name: &'a str,
+    pub previous_name: &'a str,
+    pub current_name: &'a str,
+    pub outcome: Result<&'a Drift, &'a str>,
+}
+
+impl CompareRun<'_> {
+    pub fn write(&self, format: Format, out: &mut dyn Write) -> io::Result<()> {
+        match format {
+            Format::Text => text::write_compare(out, self),
+            Format::Json => json::write_compare(out, self),
+            Format::Junit => junit::write_compare(out, self),
+            Format::Html => html::write_compare(out, self),
+        }
     }
 }
 

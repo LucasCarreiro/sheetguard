@@ -5,8 +5,9 @@ use crate::date::Moment;
 use crate::number::{Decimal, NumberFormat};
 
 use super::draft::{ColumnDraft, KindDraft};
-use super::evidence::{KeyEvidence, NumberEvidence, Range, TextEvidence};
+use super::evidence::{KeyEvidence, NumberEvidence, TextEvidence};
 use super::notation::{DateLayout, NUMBER_FORMATS, Notation, StartsWith};
+use crate::range::Range;
 
 pub const NULL_MARKERS: [&str; 11] = [
     "-", "NULL", "null", "N/A", "n/a", "#N/A", "NaN", "nan", "\\N", "NA", "None",

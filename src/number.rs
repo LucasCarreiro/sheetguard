@@ -2,6 +2,7 @@ use std::cmp::Ordering;
 use std::fmt;
 
 const MAX_DIGITS: u32 = 38;
+const MEAN_DECIMALS: u32 = 2;
 const UNITS_LIMIT: i128 = 10i128.pow(MAX_DIGITS);
 
 #[derive(Debug, Clone, Copy)]
@@ -13,6 +14,10 @@ pub struct Decimal {
 impl Decimal {
     pub fn scale(&self) -> u32 {
         self.scale
+    }
+
+    pub fn units(&self) -> i128 {
+        self.units
     }
 
     pub fn from_units(units: i128, scale: u32) -> Option<Self> {
@@ -67,6 +72,17 @@ impl Decimal {
         );
         let units = left.units.checked_mul(right.units).ok_or(Overflow)?;
         Self::within_limits(units, left.scale + right.scale)
+    }
+
+    pub fn divided_by(self, count: u64) -> Option<Self> {
+        let count = i128::from(count);
+        let units = self.units.checked_mul(10_i128.pow(MEAN_DECIMALS))?;
+        let half = count / 2 * units.signum();
+        let result = Self {
+            units: units.checked_add(half)?.checked_div(count)?,
+            scale: self.scale + MEAN_DECIMALS,
+        };
+        (result.scale <= MAX_DIGITS).then(|| result.without_trailing_zeros())
     }
 
     fn within_limits(units: i128, scale: u32) -> Result<Self, Overflow> {

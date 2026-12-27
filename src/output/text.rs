@@ -1,7 +1,8 @@
 use std::io::{self, Write};
 
+use super::change::{Note, describe_part, groups};
 use super::problem::{Problem, problems};
-use super::{CheckRun, Verdict};
+use super::{CheckRun, CompareRun, Verdict};
 use crate::contract::Severity;
 use crate::report::{Report, Sample};
 use crate::wording::{counted, escaped, grouped, printable};
@@ -106,4 +107,61 @@ pub fn totals(report: &Report) -> String {
         text.push_str(&format!(", {lines} ignored"));
     }
     text
+}
+
+pub fn write_compare(out: &mut dyn Write, run: &CompareRun) -> io::Result<()> {
+    let Ok(drift) = run.outcome else {
+        return Ok(());
+    };
+    let (word, changes) = match drift.changes() {
+        0 => ("STABLE", String::new()),
+        count => {
+            let changes = counted(count as u64, "change", "changes");
+            ("DRIFT", format!(", {changes} found"))
+        }
+    };
+    let indent = " ".repeat(word.len() + 2);
+    writeln!(out, "{word}  {}", run.current_name)?;
+    writeln!(
+        out,
+        "{indent}compared with {} by {}{changes}",
+        run.previous_name, run.contract_name
+    )?;
+    for group in groups(drift) {
+        if group.notes.is_empty() {
+            continue;
+        }
+        writeln!(out, "\n{}", group.heading)?;
+        for note in &group.notes {
+            write_note(out, "  ", note)?;
+        }
+    }
+    Ok(())
+}
+
+pub fn write_note(out: &mut dyn Write, indent: &str, note: &Note) -> io::Result<()> {
+    writeln!(out, "{indent}{}", note.message)?;
+    if let Some(sides) = &note.sides {
+        writeln!(out, "{indent}  before  {}", sides.previous)?;
+        writeln!(out, "{indent}  now     {}", sides.current)?;
+    }
+    let Some(values) = note.values else {
+        return Ok(());
+    };
+    let shown: Vec<String> = values
+        .largest
+        .iter()
+        .map(|value| format!("\"{}\"", printable(&value.value)))
+        .collect();
+    let width = shown.iter().map(|value| value.chars().count()).max();
+    let width = width.unwrap_or(0);
+    for (value, shown) in values.largest.iter().zip(&shown) {
+        let before = describe_part(value.shares.previous);
+        let now = describe_part(value.shares.current);
+        writeln!(out, "{indent}  {shown:<width$}  {before} before, {now} now")?;
+    }
+    match values.count - values.largest.len() {
+        0 => Ok(()),
+        hidden => writeln!(out, "{indent}  and {} more", grouped(hidden as u64)),
+    }
 }

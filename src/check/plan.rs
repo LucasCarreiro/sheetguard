@@ -2,6 +2,7 @@ use crate::check::Terms;
 use crate::contract::Severity;
 use crate::keys::Fingerprinter;
 use crate::layout::Binding;
+use crate::profile::Profile;
 use crate::report::{Check, Finding, Place, Rule, Subject, Tallies, Tally, Unit};
 use crate::row_check::RowCheck;
 
@@ -68,6 +69,12 @@ impl<'a> Plan<'a> {
         findings
             .sort_by(|(left, _), (right, _)| (left.len() > 1, left).cmp(&(right.len() > 1, right)));
         findings.into_iter().map(|(_, finding)| finding).collect()
+    }
+
+    pub fn new_profile(&self) -> Option<Profile> {
+        self.terms
+            .profiler
+            .map(|_| Profile::new(self.terms.contract, &self.bindings))
     }
 
     fn row_expectation(&self, rule: Rule) -> String {

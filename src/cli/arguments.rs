@@ -5,6 +5,7 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use sheetguard::{Format, Options};
 
 pub const MIB: usize = 1024 * 1024;
+const THREADS: &str = "Threads to use, instead of one for each processor";
 
 #[derive(Debug, Parser)]
 #[command(version, about = "Check CSV and Parquet files against a data contract")]
@@ -25,6 +26,11 @@ pub enum Command {
         after_help = "The whole file is read. The result is a draft: review it before using it. Exit status: 0 when the contract was written, 2 when it was not."
     )]
     Infer(InferArgs),
+    #[command(
+        about = "Show what changed between two deliveries of the same file",
+        after_help = "The contract says how to read the files and how much change is normal; its rules are not checked. Exit status: 0 when nothing important changed, 1 when something did, 2 when the files could not be compared or a report could not be written."
+    )]
+    Compare(CompareArgs),
 }
 
 #[derive(Debug, Args)]
@@ -55,12 +61,7 @@ pub struct CheckArgs {
     pub references: Vec<ReferenceFile>,
     #[arg(long, help = "Treat warnings as errors")]
     pub strict: bool,
-    #[arg(
-        short,
-        long,
-        value_name = "N",
-        help = "Threads to use, instead of one for each processor"
-    )]
+    #[arg(short, long, value_name = "N", help = THREADS)]
     pub threads: Option<NonZeroUsize>,
     #[arg(
         long,
@@ -69,6 +70,20 @@ pub struct CheckArgs {
         help = "Memory for the values of unique columns; the rest goes to temporary files"
     )]
     pub key_memory: usize,
+}
+
+#[derive(Debug, Args)]
+pub struct CompareArgs {
+    #[arg(help = "The delivery that was right, or - to read CSV from standard input")]
+    pub previous: PathBuf,
+    #[arg(help = "The new delivery, or - to read CSV from standard input")]
+    pub current: PathBuf,
+    #[arg(short, long, help = "TOML contract of both files")]
+    pub contract: PathBuf,
+    #[command(flatten)]
+    pub outputs: OutputArgs,
+    #[arg(short, long, value_name = "N", help = THREADS)]
+    pub threads: Option<NonZeroUsize>,
 }
 
 #[derive(Debug, Args)]

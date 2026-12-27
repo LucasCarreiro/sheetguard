@@ -3,6 +3,7 @@ use std::io;
 
 use crate::keys::{Entry, Fingerprinter, UniqueKeys};
 use crate::number::Decimal;
+use crate::range::Range;
 
 use super::shape::Shape;
 
@@ -11,27 +12,6 @@ const MAX_CHOICE_BYTES: usize = 60;
 const FEWEST_REPEATS: u64 = 5;
 const FEWEST_CODES: usize = 3;
 const FEWEST_KEYS: u64 = 20;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Range<T> {
-    pub min: T,
-    pub max: T,
-}
-
-impl<T: Copy + Ord> Range<T> {
-    pub fn widen(range: &mut Option<Self>, value: T) {
-        *range = Some(match *range {
-            None => Self {
-                min: value,
-                max: value,
-            },
-            Some(Self { min, max }) => Self {
-                min: min.min(value),
-                max: max.max(value),
-            },
-        });
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Decimals {

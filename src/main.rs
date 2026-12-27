@@ -12,6 +12,7 @@ fn main() -> ExitCode {
     let mut out = io::stdout().lock();
     let result = match Cli::parse().command {
         Command::Check(args) => cli::check::run(&args, &mut out),
+        Command::Compare(args) => cli::compare::run(&args, &mut out),
         Command::Infer(args) => cli::infer::run(&args, &mut out),
     };
     match result {

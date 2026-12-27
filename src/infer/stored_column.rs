@@ -5,7 +5,8 @@ use crate::row::Value;
 use crate::table::{Cell, Field, StoredType};
 
 use super::draft::{ColumnDraft, KindDraft};
-use super::evidence::{Decimals, KeyEvidence, NumberEvidence, Range, TextEvidence};
+use super::evidence::{Decimals, KeyEvidence, NumberEvidence, TextEvidence};
+use crate::range::Range;
 
 #[derive(Debug)]
 pub struct StoredColumn {

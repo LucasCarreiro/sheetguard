@@ -1,10 +1,12 @@
 use std::io::{self, Write};
 
+use super::change::{Note, describe_part, describe_values, groups};
 use super::markup::Safe;
 use super::outcome::{Outcome, State, outcomes};
 use super::problem::Problem;
 use super::text::totals;
-use super::{CheckRun, CheckedFile, Verdict};
+use super::{CheckRun, CheckedFile, CompareRun, Verdict};
+use crate::compare::{ColumnDrift, Drift, Share, Summary, ValueShares};
 use crate::contract::Severity;
 use crate::report::{Location, Report, Sample, Unit};
 use crate::wording::{counted, grouped};
@@ -195,4 +197,147 @@ fn write_quiet_checks(out: &mut dyn Write, outcomes: &[Outcome]) -> io::Result<(
         }
     }
     Ok(())
+}
+
+pub fn write_compare(out: &mut dyn Write, run: &CompareRun) -> io::Result<()> {
+    let word = match run.outcome {
+        Err(_) => "NOT COMPARED",
+        Ok(drift) if drift.is_stable() => "STABLE",
+        Ok(_) => "DRIFT",
+    };
+    open_page(out, &format!("{word} {}", run.current_name))?;
+    writeln!(
+        out,
+        "<p class=\"soft\">Compared with {} by {}</p>",
+        Safe(run.previous_name),
+        Safe(run.contract_name)
+    )?;
+    match run.outcome {
+        Err(reason) => writeln!(out, "<section><p>{}</p></section>", Safe(reason))?,
+        Ok(drift) => {
+            write_changes(out, drift)?;
+            write_columns(out, drift)?;
+        }
+    }
+    close_page(out)
+}
+
+fn write_changes(out: &mut dyn Write, drift: &Drift) -> io::Result<()> {
+    if drift.is_stable() {
+        return Ok(());
+    }
+    let changes = counted(drift.changes() as u64, "change", "changes");
+    writeln!(out, "<section>\n<h2>{changes}</h2>")?;
+    for group in groups(drift) {
+        if group.notes.is_empty() {
+            continue;
+        }
+        writeln!(out, "<h3>{}</h3>", Safe(&group.heading))?;
+        for note in &group.notes {
+            write_note(out, note)?;
+        }
+    }
+    writeln!(out, "</section>")
+}
+
+fn write_note(out: &mut dyn Write, note: &Note) -> io::Result<()> {
+    writeln!(out, "<p>{}</p>", Safe(&note.message))?;
+    if let Some(sides) = &note.sides {
+        writeln!(
+            out,
+            "<table>\n<tr><th>Before</th><td>{}</td></tr>\n<tr><th>Now</th><td>{}</td></tr>\n</table>",
+            Safe(&sides.previous),
+            Safe(&sides.current)
+        )?;
+    }
+    note.values
+        .map_or(Ok(()), |values| write_shares(out, values))
+}
+
+fn write_shares(out: &mut dyn Write, values: &ValueShares) -> io::Result<()> {
+    writeln!(
+        out,
+        "<div class=\"scroll\"><table>\n<tr><th>Value</th><th>Before</th><th>Now</th></tr>"
+    )?;
+    for value in &values.largest {
+        writeln!(
+            out,
+            "<tr><td><code>{}</code></td>{}{}</tr>",
+            Safe(&value.value),
+            share_cell(value.shares.previous),
+            share_cell(value.shares.current)
+        )?;
+    }
+    writeln!(out, "</table></div>")?;
+    match values.count - values.largest.len() {
+        0 => Ok(()),
+        hidden => writeln!(
+            out,
+            "<p class=\"soft\">and {} more</p>",
+            grouped(hidden as u64)
+        ),
+    }
+}
+
+fn share_cell(share: Share) -> String {
+    format!(
+        "<td class=\"share\"><span class=\"bar\" style=\"width: {:.1}%\"></span>{}</td>",
+        share.fraction() * 100.0,
+        describe_part(share)
+    )
+}
+
+fn write_columns(out: &mut dyn Write, drift: &Drift) -> io::Result<()> {
+    writeln!(
+        out,
+        "<section>\n<h2>Every column</h2>\n<p>{} before, {} now</p>\n<div class=\"scroll\"><table>",
+        counted(drift.rows.previous, "row", "rows"),
+        counted(drift.rows.current, "row", "rows")
+    )?;
+    writeln!(
+        out,
+        "<tr><th>Column</th><th></th><th>Empty</th><th>Values</th></tr>"
+    )?;
+    for column in &drift.columns {
+        write_column(out, column)?;
+    }
+    writeln!(out, "</table></div>\n</section>")
+}
+
+fn write_column(out: &mut dyn Write, column: &ColumnDrift) -> io::Result<()> {
+    let name = Safe(&column.name);
+    if !column.is_compared {
+        return writeln!(
+            out,
+            "<tr><td>{name}</td><td class=\"soft\" colspan=\"3\">not compared</td></tr>"
+        );
+    }
+    let mark = if column.changes.is_empty() {
+        ""
+    } else {
+        "<br><span class=\"verdict failed\">CHANGED</span>"
+    };
+    writeln!(
+        out,
+        "<tr><td rowspan=\"2\">{name} <span class=\"soft\">{}</span>{mark}</td>{}</tr>\n<tr>{}</tr>",
+        column.type_name,
+        summary_cells("before", column.summaries.previous.as_ref()),
+        summary_cells("now", column.summaries.current.as_ref())
+    )
+}
+
+fn summary_cells(side: &str, summary: Option<&Summary>) -> String {
+    let side = format!("<td class=\"soft\">{side}</td>");
+    let Some(summary) = summary else {
+        return format!("{side}<td class=\"soft\" colspan=\"2\">not in the file</td>");
+    };
+    let empty = Share {
+        count: summary.empty,
+        of: summary.cells,
+    };
+    format!(
+        "{side}<td>{}</td><td>{}</td>",
+        describe_part(empty),
+        Safe(&describe_values(&summary.values))
+    )
 }

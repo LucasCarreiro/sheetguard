@@ -103,6 +103,7 @@ fn the_report_does_not_depend_on_how_the_work_is_divided() {
     let mut random = Random(0x9E37_79B9_7F4A_7C15);
     let contract = Contract::parse(CONTRACT).unwrap();
     let stores = Contract::parse(STORES).unwrap();
+    let profiler = Fingerprinter::default();
     let (mut findings, mut stops) = (0, 0);
     for _ in 0..300 {
         let document = random.document();
@@ -122,13 +123,16 @@ fn the_report_does_not_depend_on_how_the_work_is_divided() {
                 )
             };
             let checker = Checker::new(contract.clone(), options, load).unwrap();
-            csv_file::check_csv(document.as_bytes(), checker.terms(), block_bytes)
-                .unwrap()
-                .report
+            let terms = Terms {
+                profiler: Some(&profiler),
+                ..checker.terms()
+            };
+            let checked = csv_file::check_csv(document.as_bytes(), terms, block_bytes).unwrap();
+            (checked.report, checked.profile)
         };
         let expected = check(1, BLOCK_BYTES);
-        findings += expected.findings.len();
-        stops += usize::from(expected.stop.is_some());
+        findings += expected.0.findings.len();
+        stops += usize::from(expected.0.stop.is_some());
         for (threads, block_bytes) in [(1, 1), (1, 50), (2, 1), (3, 90), (4, 400)] {
             assert_eq!(
                 check(threads, block_bytes),

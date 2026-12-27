@@ -1,5 +1,6 @@
 pub mod arguments;
 pub mod check;
+pub mod compare;
 pub mod infer;
 
 mod error;

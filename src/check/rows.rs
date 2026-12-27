@@ -4,6 +4,7 @@ use crate::check::plan::Plan;
 use crate::contract::Column;
 use crate::keys::{Entry, Fingerprint, write_key};
 use crate::layout::Binding;
+use crate::profile::Profile;
 use crate::report::{Location, Place, Rule, Sample, Stop, Tallies, Tally, shortened};
 use crate::row::{Row, Value};
 use crate::row_check::Outcome;
@@ -22,6 +23,7 @@ pub struct Part {
     pub tallies: Tallies,
     pub across: Vec<Across>,
     pub wanted: Vec<Fingerprint>,
+    pub profile: Option<Profile>,
 }
 
 #[derive(Debug, Default)]
@@ -34,6 +36,7 @@ impl Part {
     fn new(plan: &Plan) -> Self {
         Self {
             across: plan.across.iter().map(|_| Across::default()).collect(),
+            profile: plan.new_profile(),
             ..Self::default()
         }
     }
@@ -62,7 +65,11 @@ impl<'a> RowChecker<'a> {
     }
 
     pub fn take_part(&mut self) -> Part {
-        std::mem::replace(&mut self.part, Part::new(self.plan))
+        let next = Part {
+            profile: self.part.profile.as_ref().map(Profile::next_part),
+            ..Part::new(self.plan)
+        };
+        std::mem::replace(&mut self.part, next)
     }
 
     pub fn column(&self, binding: Binding) -> &Column {
@@ -135,6 +142,13 @@ impl<'a> RowChecker<'a> {
             && write_key(&self.row, wanted.columns, &mut self.key).is_some()
         {
             self.part.wanted.push(wanted.fingerprinter.read(&self.key));
+        }
+        if let Some(profile) = &mut self.part.profile
+            && let Some(fingerprinter) = self.plan.terms.profiler
+        {
+            profile.add(&self.row, fingerprinter, &mut self.key, |field| {
+                source.shown(field)
+            });
         }
     }
 }

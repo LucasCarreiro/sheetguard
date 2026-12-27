@@ -1,9 +1,10 @@
 use std::io::{self, Write};
 
-use super::CheckRun;
+use super::change::{Group, groups};
 use super::markup::Safe;
 use super::outcome::{State, outcomes};
-use super::text::write_problem;
+use super::text::{write_note, write_problem};
+use super::{CheckRun, CompareRun};
 
 struct Suite {
     name: String,
@@ -66,6 +67,47 @@ pub fn write_check(out: &mut dyn Write, run: &CheckRun) -> io::Result<()> {
         });
     }
     write_suites(out, &suites)
+}
+
+pub fn write_compare(out: &mut dyn Write, run: &CompareRun) -> io::Result<()> {
+    let cases = match run.outcome {
+        Err(reason) => vec![Case::not_run("rows", reason)],
+        Ok(drift) => groups(drift)
+            .iter()
+            .filter(|group| group.column.is_none_or(|column| column.is_compared))
+            .map(compared_case)
+            .collect::<io::Result<_>>()?,
+    };
+    let suite = Suite {
+        name: run.current_name.to_owned(),
+        cases,
+    };
+    write_suites(out, &[suite])
+}
+
+fn compared_case(group: &Group) -> io::Result<Case> {
+    let mut details = Vec::new();
+    for note in &group.notes {
+        write_note(&mut details, "", note)?;
+    }
+    let is_absent = group.column.is_some_and(|column| {
+        column.summaries.previous.is_none() && column.summaries.current.is_none()
+    });
+    let result = match group.notes.first() {
+        Some(note) => CaseResult::Failed { kind: note.rule },
+        None if is_absent => CaseResult::Skipped {
+            reason: "no file has a usable column with this name".to_owned(),
+        },
+        None => CaseResult::Passed,
+    };
+    Ok(Case {
+        name: group
+            .column
+            .map_or("rows", |column| column.name.as_str())
+            .to_owned(),
+        result,
+        details: String::from_utf8_lossy(&details).into_owned(),
+    })
 }
 
 fn write_suites(out: &mut dyn Write, suites: &[Suite]) -> io::Result<()> {

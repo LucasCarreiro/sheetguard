@@ -241,3 +241,39 @@ fn points_at_mistakes_in_rules_that_span_columns() {
     let error = orders_problem("[[rule]]\ncheck = \"item > 0\"\nseverity = \"info\"");
     assert!(error.contains("unknown variant `info`"), "{error}");
 }
+
+#[test]
+fn reads_how_much_change_is_normal() {
+    let columns = "[[column]]\nname = \"c\"\ntype = \"text\"\ncompare = false\n";
+    let contract = Contract::parse(&format!("[compare]\nrows = 250\nempty = 2.5\n{columns}"));
+    let contract = contract.unwrap();
+    assert!(!contract.columns[0].is_compared);
+    let expected = CompareRules {
+        rows: 2.5,
+        empty: 0.025,
+        shift: 0.1,
+        value: 0.01,
+        same_rows: SameRows::Reject,
+    };
+    assert_eq!(contract.compare, expected);
+
+    for (option, expected) in [
+        (
+            "rows = -1",
+            "line 2: `rows` must be a percentage, 0 or more",
+        ),
+        (
+            "shift = 101",
+            "line 2: `shift` must be a percentage from 0 to 100",
+        ),
+        (
+            "empty = nan",
+            "line 2: `empty` must be a percentage from 0 to 100",
+        ),
+    ] {
+        assert_eq!(
+            problem(&format!("[compare]\n{option}\n{columns}")),
+            expected
+        );
+    }
+}

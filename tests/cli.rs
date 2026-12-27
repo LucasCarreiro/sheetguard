@@ -12,6 +12,9 @@ const ORDERS: &str = "examples/orders.csv";
 const STOCK_CONTRACT: &str = "examples/stock.toml";
 const STOCK: &str = "examples/stock.parquet";
 const SHIPMENTS: &str = "examples/shipments.csv";
+const RECEIPTS_CONTRACT: &str = "examples/receipts.toml";
+const RECEIPTS: &str = "examples/receipts_july_06.csv";
+const LATER_RECEIPTS: &str = "examples/receipts_july_13.csv";
 
 fn sheetguard(args: &[&str]) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_sheetguard"));
@@ -344,6 +347,69 @@ fn an_old_report_is_not_taken_for_a_new_one() {
     assert_eq!(output.status.code(), Some(2));
     let written = std::fs::read_to_string(&report).unwrap();
     assert!(written.contains("errors=\"1\""), "{written}");
+}
+
+#[test]
+fn compares_two_deliveries() {
+    let compare = |previous: &str, current: &str| {
+        run(&["compare", "-c", RECEIPTS_CONTRACT, previous, current])
+    };
+    for receipts in [RECEIPTS, LATER_RECEIPTS] {
+        let output = run(&["check", "-c", RECEIPTS_CONTRACT, receipts]);
+        assert_eq!(output.status.code(), Some(0));
+    }
+    assert_eq!(compare(RECEIPTS, LATER_RECEIPTS).status.code(), Some(1));
+    let output = compare(RECEIPTS, RECEIPTS);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stdout(&output).contains("the file may have been sent twice"));
+
+    let receipts = std::fs::read_to_string(RECEIPTS).unwrap();
+    let next_day = temporary(
+        "next_day.csv",
+        &receipts.replace("2026-07-06", "2026-07-07"),
+    );
+    let output = compare(RECEIPTS, &next_day);
+    assert_eq!(output.status.code(), Some(0));
+    let expected =
+        format!("STABLE  {next_day}\n        compared with {RECEIPTS} by {RECEIPTS_CONTRACT}\n");
+    assert_eq!(stdout(&output), expected);
+
+    let args = ["compare", "-c", RECEIPTS_CONTRACT, "-", LATER_RECEIPTS];
+    let output = run_with_input(&args, RECEIPTS);
+    let expected = stdout(&compare(RECEIPTS, LATER_RECEIPTS));
+    assert_eq!(
+        stdout(&output),
+        expected.replace(RECEIPTS, "standard input")
+    );
+}
+
+#[test]
+fn a_comparison_that_did_not_happen_is_not_a_result() {
+    let report = temporary("not_compared.xml", "");
+    let cut = temporary("cut.csv", "receipt,sold_at,store\n\"R-000001,");
+    for (file, reason) in [
+        ("absent.csv", "absent.csv: "),
+        (cut.as_str(), "cannot be compared: the quote opened at"),
+    ] {
+        let args = [
+            "compare",
+            "-c",
+            RECEIPTS_CONTRACT,
+            RECEIPTS,
+            file,
+            "-o",
+            &report,
+        ];
+        let output = run(&args);
+        assert_eq!(output.status.code(), Some(2));
+        assert_eq!(stdout(&output), "");
+        assert!(stderr(&output).contains(reason), "{}", stderr(&output));
+        let written = std::fs::read_to_string(&report).unwrap();
+        assert!(written.contains("<error message="), "{written}");
+    }
+    let output = run(&["compare", "-c", RECEIPTS_CONTRACT, "-", "-"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(stderr(&output).contains("only one of the files"));
 }
 
 #[test]

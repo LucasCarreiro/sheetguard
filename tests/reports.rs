@@ -1,9 +1,12 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+use std::num::NonZeroUsize;
+
 use roxmltree::{Document, Node};
 use serde_json::{Value, json};
 use sheetguard::{
-    CheckRun, CheckedFile, Checker, Contract, Format, Input, KeySet, Options, Reference,
+    CheckRun, CheckedFile, Checker, CompareRun, Comparer, Contract, Format, Input, KeySet, Options,
+    Reference,
 };
 
 const CONTRACT: &str = r#"
@@ -56,6 +59,27 @@ fn check(files: &[(&str, &str)], format: Format) -> String {
     let mut out = Vec::new();
     run.write(format, &mut out).unwrap();
     String::from_utf8(out).unwrap()
+}
+
+fn compare(previous: &str, current: &str, format: Format) -> String {
+    let contract = Contract::parse(CONTRACT).unwrap();
+    let comparer = Comparer::new(&contract, NonZeroUsize::MIN);
+    let read = |file: &str| comparer.read(Input::Csv(file.as_bytes())).unwrap();
+    let drift = comparer.compare(&read(previous), &read(current));
+    let run = CompareRun {
+        contract_name: "orders.toml",
+        previous_name: "monday.csv",
+        current_name: "tuesday.csv",
+        outcome: Ok(&drift),
+    };
+    let mut out = Vec::new();
+    run.write(format, &mut out).unwrap();
+    String::from_utf8(out).unwrap()
+}
+
+fn orders(rows: usize, city: &str, note: &str) -> String {
+    let rows = (0..rows).map(|id| format!("{id},{city},{note}\n"));
+    format!("id,city,note\n{}", rows.collect::<String>())
 }
 
 fn cases<'a, 'input>(document: &'a Document<'input>, file: &str) -> Vec<(&'a str, &'a str)> {
@@ -224,10 +248,78 @@ fn values_from_a_file_cannot_become_markup() {
     assert_eq!(failure.text(), Some(text));
     assert!(report.contains("]]&gt; &amp; \\u{1b}[31m\u{fffd}"));
 
-    let page = check(&[("<b>.csv", HOSTILE)], Format::Html);
-    assert!(page.contains("&lt;script&gt;"));
-    for markup in ["<script", "<b>", "\u{1b}"] {
-        assert!(!page.contains(markup), "{markup}");
+    for page in [
+        check(&[("<b>.csv", HOSTILE)], Format::Html),
+        compare(
+            &orders(90, "Rome", ""),
+            &orders(90, "<script>", "<b>"),
+            Format::Html,
+        ),
+    ] {
+        assert!(page.contains("&lt;script&gt;"));
+        for markup in ["<script", "<b>", "\u{1b}"] {
+            assert!(!page.contains(markup), "{markup}");
+        }
+        assert!(page.contains("content=\"default-src 'none'; style-src 'unsafe-inline'\""));
     }
-    assert!(page.contains("content=\"default-src 'none'; style-src 'unsafe-inline'\""));
+}
+
+#[test]
+fn a_comparison_has_the_same_changes_in_every_format() {
+    let previous = orders(90, "Rome", "");
+    let current = orders(90, "Oslo", "");
+    let run: Value = serde_json::from_str(&compare(&previous, &current, Format::Json)).unwrap();
+    assert_eq!(run["status"], "changed");
+    assert_eq!(run["previous"], json!({ "file": "monday.csv", "rows": 90 }));
+    let value = |value, previous, current| json!([{ "value": value, "previous": previous, "current": current }]);
+    assert_eq!(
+        run["changes"],
+        json!([
+            {
+                "rule": "gone-values",
+                "column": "city",
+                "message": "no longer there: 1 value",
+                "values": value("Rome", 90, 0)
+            },
+            {
+                "rule": "new-values",
+                "column": "city",
+                "message": "not seen before: 1 value",
+                "values": value("Oslo", 0, 90)
+            }
+        ])
+    );
+    assert_eq!(
+        run["columns"][0]["current"],
+        json!({
+            "position": 1, "cells": 90, "empty": 0, "unreadable": 0, "different_values": 90,
+            "min": "0", "median": "44", "mean": "44.5", "max": "89"
+        })
+    );
+
+    let report = compare(&previous, &current, Format::Junit);
+    let document = Document::parse(&report).unwrap();
+    assert_eq!(
+        cases(&document, "tuesday.csv"),
+        [
+            ("rows", "passed"),
+            ("id", "passed"),
+            ("city", "failure"),
+            ("note", "passed")
+        ]
+    );
+
+    let text = compare(&previous, &current, Format::Text);
+    assert_eq!(
+        text,
+        "DRIFT  tuesday.csv
+       compared with monday.csv by orders.toml, 2 changes found
+
+city (column 2)
+  no longer there: 1 value
+    \"Rome\"  all before, none now
+  not seen before: 1 value
+    \"Oslo\"  none before, all now
+"
+    );
 }

@@ -5,6 +5,7 @@ use crate::check::Checked;
 use crate::check::plan::Plan;
 use crate::check::rows::Part;
 use crate::keys::{Entry, KeyTable, UniqueKeys};
+use crate::profile::Profile;
 use crate::report::{Location, Report, Sample, Tallies, Tally, Unit};
 
 pub struct Merger<'a> {
@@ -13,6 +14,7 @@ pub struct Merger<'a> {
     tallies: Tallies,
     across: Vec<(Tally, Option<UniqueKeys>)>,
     wanted: KeyTable,
+    profile: Option<Profile>,
     failure: Option<io::Error>,
 }
 
@@ -30,6 +32,7 @@ impl<'a> Merger<'a> {
             tallies: Tallies::new(),
             across: across.collect(),
             wanted: KeyTable::default(),
+            profile: plan.new_profile(),
             failure: None,
         }
     }
@@ -52,6 +55,9 @@ impl<'a> Merger<'a> {
         self.report.stop = part.stop;
         for key in part.wanted {
             self.wanted.insert(key, 1);
+        }
+        if let (Some(profile), Some(later)) = (&mut self.profile, part.profile) {
+            profile.merge(later);
         }
         for (group, tally) in part.tallies {
             self.tallies
@@ -92,6 +98,7 @@ impl<'a> Merger<'a> {
         Ok(Checked {
             report,
             keys: self.wanted,
+            profile: self.profile,
         })
     }
 }

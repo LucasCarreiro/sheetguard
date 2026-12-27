@@ -21,6 +21,12 @@ pub struct Fingerprint {
     check: u64,
 }
 
+impl Fingerprint {
+    pub fn as_number(self) -> u128 {
+        u128::from(self.index) << 64 | u128::from(self.check)
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct Fingerprinter([RandomState; 2]);
 
@@ -34,30 +40,34 @@ impl Fingerprinter {
 pub fn write_key(row: &Row, columns: &[usize], key: &mut Vec<u8>) -> Option<()> {
     key.clear();
     for &column in columns {
-        match row.value(column)? {
-            Value::Text(text) => {
-                key.extend_from_slice(&text.len().to_le_bytes());
-                key.extend_from_slice(text.as_bytes());
-            }
-            Value::Number(number) => {
-                let (units, scale) = number.key();
-                key.extend_from_slice(&units.to_le_bytes());
-                key.extend_from_slice(&scale.to_le_bytes());
-            }
-            Value::Moment(moment) => {
-                key.extend_from_slice(&moment.year.to_le_bytes());
-                key.extend_from_slice(&[
-                    moment.month,
-                    moment.day,
-                    moment.hour,
-                    moment.minute,
-                    moment.second,
-                ]);
-                key.extend_from_slice(&moment.nanosecond.to_le_bytes());
-            }
-        }
+        write_value(row.value(column)?, key);
     }
     Some(())
+}
+
+pub fn write_value(value: Value<'_>, key: &mut Vec<u8>) {
+    match value {
+        Value::Text(text) => {
+            key.extend_from_slice(&text.len().to_le_bytes());
+            key.extend_from_slice(text.as_bytes());
+        }
+        Value::Number(number) => {
+            let (units, scale) = number.key();
+            key.extend_from_slice(&units.to_le_bytes());
+            key.extend_from_slice(&scale.to_le_bytes());
+        }
+        Value::Moment(moment) => {
+            key.extend_from_slice(&moment.year.to_le_bytes());
+            key.extend_from_slice(&[
+                moment.month,
+                moment.day,
+                moment.hour,
+                moment.minute,
+                moment.second,
+            ]);
+            key.extend_from_slice(&moment.nanosecond.to_le_bytes());
+        }
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -115,8 +125,9 @@ impl KeySet {
                 columns: &columns,
                 fingerprinter: &fingerprinter,
             }),
+            profiler: None,
         };
-        let Checked { report, keys } = check_rows(input, terms)?;
+        let Checked { report, keys, .. } = check_rows(input, terms)?;
         if report.passed() {
             Ok(Self {
                 fingerprinter,

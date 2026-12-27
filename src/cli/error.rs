@@ -33,6 +33,8 @@ pub enum CliError {
         file: String,
         contract: String,
     },
+    #[error("only one of the files can come from standard input")]
+    OneStandardInput,
     #[error("{0}: more than one report would be written to this file")]
     RepeatedOutput(String),
 }

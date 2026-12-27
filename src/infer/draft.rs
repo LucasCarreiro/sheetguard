@@ -7,8 +7,9 @@ use crate::encoding::Encoding;
 use crate::number::{Decimal, NumberFormat};
 use crate::wording::{counted, grouped};
 
-use super::evidence::{Decimals, NumberEvidence, Range, TextEvidence};
+use super::evidence::{Decimals, NumberEvidence, TextEvidence};
 use super::notation::OtherReading;
+use crate::range::Range;
 
 const MAX_BARE_DIGITS: u32 = 15;
 
