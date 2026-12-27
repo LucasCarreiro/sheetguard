@@ -5,7 +5,7 @@ python3 benchmark/run.py
 python3 benchmark/run.py --rows 30000000 --runs 1
 ```
 
-The script builds the program, writes a CSV and a Parquet file with the same invented sales, checks them and prints the tables below. It needs Python 3.9 or newer, Linux or macOS, and about 1 GiB of disk for 10 million rows. The files are the same on every machine and stay in `target/benchmark`.
+The script builds the program, writes a CSV and a Parquet file with the same invented sales, checks them, compares one with the other and prints the tables below. It needs Python 3.9 or newer, Linux or macOS, and about 1 GiB of disk for 10 million rows. The files are the same on every machine and stay in `target/benchmark`.
 
 A row has nine cells: an order number, a date, a store, a barcode, a quantity, two prices with decimal commas, a channel and an optional note, sometimes quoted. [The contract](../benchmark/sales.toml) checks types, limits, patterns and a list of values, and one rule across columns: the total has to match the quantity times the price. One row in every 250,000 is wrong. The "unique key" is the order number, different in nearly every row.
 
@@ -45,6 +45,19 @@ Same machine, one run.
 | parquet, 924 MiB | the same and a unique key | 2 | 18.57 s | 1.6 million | 299 MiB |
 | parquet, 924 MiB | the same, 32 MiB for keys | 2 | 19.65 s | 1.5 million | 80 MiB |
 
+## Comparing two files
+
+The 10 million rows in CSV compared with the same rows in Parquet, 20 million rows in total. The fastest of three runs on a machine of the same model, one day after the tables above. The first two lines are from the same day and show that it was a slower one.
+
+| File | Checks | Threads | Time | Rows per second | Peak memory |
+| --- | --- | ---: | ---: | ---: | ---: |
+| csv, 661 MiB | cells and one rule | 2 | 4.04 s | 2.5 million | 18 MiB |
+| parquet, 308 MiB | cells and one rule | 2 | 3.67 s | 2.7 million | 27 MiB |
+| csv and parquet, 968 MiB | compared with each other | 1 | 21.60 s | 0.9 million | 18 MiB |
+| csv and parquet, 968 MiB | compared with each other | 2 | 11.19 s | 1.8 million | 28 MiB |
+
+Both files have the same rows, and `compare` says so.
+
 ## Four processors on two cores
 
 The same 10 million rows on a GitHub runner, an AMD EPYC 7763 with 4 processors on 2 cores. The fastest of two runs, from [this execution](https://github.com/LucasCarreiro/sheetguard/actions/runs/51895906999).
@@ -73,4 +86,5 @@ The same 10 million rows on a GitHub runner, an AMD EPYC 7763 with 4 processors 
 - Processors that share a core add much less: from 2 to 4 threads the runner gains 15% to 28%.
 - With `unique`, the peak is the limit for keys (256 MiB unless `--key-memory` says otherwise) and 10 to 20 MiB for the work of each thread.
 - With 10 million rows, a limit of 32 MiB sends about 380 MiB to temporary files. It cost nothing on the first machine and 14% to 18% on the runner. A slow disk would cost more.
+- Comparing costs about 45% more than checking the same two files. Every cell is counted and every row gets a fingerprint.
 - No machine with more than two cores was available, so nothing is claimed about larger ones. [design.md](design.md) describes the two steps that run in sequence and what they cost.

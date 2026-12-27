@@ -14,11 +14,12 @@ UNIQUE = '\n[[unique]]\ncolumns = ["order_id"]\n'
 
 @dataclass(frozen=True)
 class Case:
-    file: Path
+    files: tuple[Path, ...]
     contract: Path
     checks: str
     threads: int
     options: tuple[str, ...] = ()
+    command: str = "check"
 
 
 @dataclass(frozen=True)
@@ -49,10 +50,10 @@ def main() -> None:
     print(f"{args.rows:,} rows, fastest of {args.runs} runs\n")
     print("| File | Checks | Threads | Time | Rows per second | Peak memory |")
     print("| --- | --- | ---: | ---: | ---: | ---: |")
-    reports: dict[tuple[Path, Path], bytes] = {}
+    reports: dict[tuple[tuple[Path, ...], Path], bytes] = {}
     for case in cases(files, contract, with_unique):
         runs = [measure(target / "sheetguard", case) for _ in range(args.runs)]
-        report = reports.setdefault((case.file, case.contract), runs[0].report)
+        report = reports.setdefault((case.files, case.contract), runs[0].report)
         if any(run.report != report for run in runs):
             sys.exit(f"{case} gave a different report")
         print(row(case, args.rows, min(run.seconds for run in runs), max(run.peak for run in runs)))
@@ -70,17 +71,20 @@ def cases(files: list[Path], contract: Path, with_unique: Path) -> list[Case]:
     found = []
     for file in files:
         for count in threads:
-            found.append(Case(file, contract, "cells and one rule", count))
+            found.append(Case((file,), contract, "cells and one rule", count))
         for count in threads:
-            found.append(Case(file, with_unique, "the same and a unique key", count))
+            found.append(Case((file,), with_unique, "the same and a unique key", count))
         limit = ("--key-memory", "32")
         checks = "the same, 32 MiB for keys"
-        found.append(Case(file, with_unique, checks, processors, limit))
+        found.append(Case((file,), with_unique, checks, processors, limit))
+    for count in threads:
+        both = tuple(files)
+        found.append(Case(both, contract, "compared with each other", count, command="compare"))
     return found
 
 
 def measure(program: Path, case: Case) -> Run:
-    command: list[str | Path] = [program, "check", "--contract", case.contract, case.file]
+    command: list[str | Path] = [program, case.command, "--contract", case.contract, *case.files]
     command += ["--threads", str(case.threads), *case.options]
     start = time.perf_counter()
     process = subprocess.Popen(command, stdout=subprocess.PIPE)
@@ -96,9 +100,10 @@ def measure(program: Path, case: Case) -> Run:
 
 
 def row(case: Case, rows: int, seconds: float, peak: int) -> str:
-    size = case.file.stat().st_size / MIB
+    size = sum(file.stat().st_size for file in case.files) / MIB
+    rows *= len(case.files)
     cells = [
-        f"{case.file.suffix[1:]}, {size:,.0f} MiB",
+        f"{' and '.join(file.suffix[1:] for file in case.files)}, {size:,.0f} MiB",
         case.checks,
         str(case.threads),
         f"{seconds:.2f} s",
