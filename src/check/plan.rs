@@ -2,7 +2,7 @@ use crate::check::Terms;
 use crate::contract::Severity;
 use crate::keys::Fingerprinter;
 use crate::layout::Binding;
-use crate::report::{Finding, Place, Rule, Subject, Tallies, Tally, Unit};
+use crate::report::{Check, Finding, Place, Rule, Subject, Tallies, Tally, Unit};
 use crate::row_check::RowCheck;
 
 pub struct Plan<'a> {
@@ -36,19 +36,28 @@ impl<'a> Plan<'a> {
                 Place::Rows => None,
                 Place::Field(field) => self.bindings.iter().find(|bound| bound.field == field),
             };
-            let (fields, severity, expectation) = match bound {
-                None => (vec![], Severity::Error, self.row_expectation(rule)),
+            let (check, fields, severity, expectation) = match bound {
+                None => (
+                    Check::File,
+                    vec![],
+                    Severity::Error,
+                    self.row_expectation(rule),
+                ),
                 Some(binding) => {
                     let column = &contract.columns[binding.column];
                     let severity = options.severity(column.severity);
-                    (vec![binding.field], severity, column.expectation(rule))
+                    let check = Check::Column(binding.column);
+                    let expectation = column.expectation(rule);
+                    (check, vec![binding.field], severity, expectation)
                 }
             };
-            let finding = tally.into_finding(self.subject(&fields), rule, severity, expectation);
+            let subject = self.subject(&fields);
+            let finding = tally.into_finding(check, subject, rule, severity, expectation);
             findings.extend(finding.map(|finding| (fields, finding)));
         }
         for (check, tally) in self.across.iter().zip(across) {
             let finding = tally.into_finding(
+                check.check,
                 self.subject(&check.fields),
                 check.rule(),
                 options.severity(check.severity),

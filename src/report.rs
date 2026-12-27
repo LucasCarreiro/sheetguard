@@ -45,6 +45,15 @@ impl Rule {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Check {
+    File,
+    Column(usize),
+    Unique(usize),
+    Reference(usize),
+    Rule(usize),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Subject {
     Rows,
@@ -125,6 +134,7 @@ pub fn shortened(value: &str) -> &str {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Finding {
+    pub check: Check,
     pub subject: Subject,
     pub rule: Rule,
     pub severity: Severity,
@@ -154,6 +164,20 @@ pub enum Stop {
         line: u64,
         open_quote: Option<OpenQuote>,
     },
+}
+
+impl Stop {
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Empty => "empty-file",
+            Self::Utf16(_) | Self::UnexpectedUtf8(_) => "file-encoding",
+            Self::OtherDelimiter { .. } => "delimiter",
+            Self::NoKnownColumn => "no-known-column",
+            Self::BrokenParquet(_) => "broken-parquet",
+            Self::UnclosedQuote(_) => "unclosed-quote",
+            Self::RowTooLong { .. } => "row-too-long",
+        }
+    }
 }
 
 fn quote_hint(quote: &Option<OpenQuote>) -> String {
@@ -224,12 +248,14 @@ impl Tally {
 
     pub fn into_finding(
         self,
+        check: Check,
         subject: Subject,
         rule: Rule,
         severity: Severity,
         expectation: String,
     ) -> Option<Finding> {
         (self.count > 0).then_some(Finding {
+            check,
             subject,
             rule,
             severity,

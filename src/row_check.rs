@@ -2,11 +2,12 @@ use crate::contract::{Contract, Reference, RowRule, Severity};
 use crate::keys::{Fingerprint, Fingerprinter, KeySet, write_key};
 use crate::layout::Binding;
 use crate::number::Overflow;
-use crate::report::Rule;
+use crate::report::{Check, Rule};
 use crate::row::Row;
 
 #[derive(Debug)]
 pub struct RowCheck<'a> {
+    pub check: Check,
     pub fields: Vec<usize>,
     pub severity: Severity,
     columns: &'a [usize],
@@ -49,27 +50,27 @@ impl<'a> RowCheck<'a> {
         references: &'a [KeySet],
         bindings: &[Binding],
     ) -> Vec<Self> {
-        let uniques = contract
-            .uniques
-            .iter()
-            .map(|unique| (&unique.columns, unique.severity, Test::Unique));
-        let references = contract
-            .references
-            .iter()
-            .zip(references)
-            .map(|(reference, keys)| {
+        let uniques = contract.uniques.iter().enumerate().map(|(index, unique)| {
+            let check = Check::Unique(index);
+            (check, &unique.columns, unique.severity, Test::Unique)
+        });
+        let references = contract.references.iter().zip(references).enumerate().map(
+            |(index, (reference, keys))| {
+                let check = Check::Reference(index);
                 let test = Test::Reference(reference, keys);
-                (&reference.columns, reference.severity, test)
-            });
-        let rules = contract
-            .rules
-            .iter()
-            .map(|rule| (&rule.columns, rule.severity, Test::Rule(rule)));
+                (check, &reference.columns, reference.severity, test)
+            },
+        );
+        let rules = contract.rules.iter().enumerate().map(|(index, rule)| {
+            let test = Test::Rule(rule);
+            (Check::Rule(index), &rule.columns, rule.severity, test)
+        });
         uniques
             .chain(references)
             .chain(rules)
-            .filter_map(|(columns, severity, test)| {
+            .filter_map(|(check, columns, severity, test)| {
                 Some(Self {
+                    check,
                     fields: fields_of(columns, bindings)?,
                     severity,
                     columns,

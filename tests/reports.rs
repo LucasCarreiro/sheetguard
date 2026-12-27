@@ -1,0 +1,233 @@
+#![allow(clippy::unwrap_used, clippy::panic)]
+
+use roxmltree::{Document, Node};
+use serde_json::{Value, json};
+use sheetguard::{
+    CheckRun, CheckedFile, Checker, Contract, Format, Input, KeySet, Options, Reference,
+};
+
+const CONTRACT: &str = r#"
+[[column]]
+name = "id"
+type = "integer"
+unique = true
+
+[[column]]
+name = "city"
+type = "text"
+one_of = ["Rome", "Oslo"]
+
+[[column]]
+name = "note"
+type = "text"
+required = false
+max_length = 5
+severity = "warning"
+
+[[rule]]
+when = "id > 5"
+check = "note is not empty"
+message = "large orders need a note"
+"#;
+
+const GOOD: &str = "id,city,note\n1,Rome,\n2,Oslo,ok\n";
+const HOSTILE: &str = "id,city,note\n1,<script>alert('1')</script>,\"]]> & \u{1b}[31m\u{ffff}\"\n";
+
+fn check(files: &[(&str, &str)], format: Format) -> String {
+    let contract = Contract::parse(CONTRACT).unwrap();
+    let none = |_: &Reference| Err::<KeySet, _>("no reference expected");
+    let checker = Checker::new(contract.clone(), Options::default(), none).unwrap();
+    let mut files: Vec<CheckedFile> = files
+        .iter()
+        .map(|(name, content)| CheckedFile {
+            name: (*name).to_owned(),
+            outcome: Ok(checker.check(Input::Csv(content.as_bytes())).unwrap()),
+        })
+        .collect();
+    files.push(CheckedFile {
+        name: "gone.csv".into(),
+        outcome: Err("no such <file>".into()),
+    });
+    let run = CheckRun {
+        contract: &contract,
+        contract_name: "orders.toml",
+        files: &files,
+    };
+    let mut out = Vec::new();
+    run.write(format, &mut out).unwrap();
+    String::from_utf8(out).unwrap()
+}
+
+fn cases<'a, 'input>(document: &'a Document<'input>, file: &str) -> Vec<(&'a str, &'a str)> {
+    let suite = document
+        .descendants()
+        .find(|node| node.has_tag_name("testsuite") && node.attribute("name") == Some(file));
+    let cases = suite.unwrap().children().filter(Node::is_element);
+    cases
+        .map(|case| {
+            let result = case.children().find(Node::is_element);
+            let result = result.map_or("passed", |result| result.tag_name().name());
+            (case.attribute("name").unwrap(), result)
+        })
+        .collect()
+}
+
+#[test]
+fn json_has_the_same_facts_as_the_text() {
+    let file = "id,city,note\n1,Paris,\n1,Rome,too long\n\n7,Oslo,\nx\n";
+    let run: Value = serde_json::from_str(&check(&[("a.csv", file)], Format::Json)).unwrap();
+    assert_eq!(
+        run,
+        json!({
+            "version": 1,
+            "contract": "orders.toml",
+            "status": "not-checked",
+            "files": [
+                {
+                    "file": "a.csv",
+                    "status": "failed",
+                    "rows": 4,
+                    "blank_lines": 1,
+                    "errors": 4,
+                    "warnings": 1,
+                    "problems": [
+                        {
+                            "rule": "field-count",
+                            "severity": "error",
+                            "columns": [],
+                            "message": "wrong number of fields, the header has 3",
+                            "count": 1,
+                            "samples": [{ "line": 6, "values": [], "note": "1 field" }]
+                        },
+                        {
+                            "rule": "unique",
+                            "severity": "error",
+                            "columns": ["id"],
+                            "position": 1,
+                            "message": "repeated, but must be unique",
+                            "count": 1,
+                            "samples": [
+                                { "line": 3, "values": ["1"], "note": "first seen in line 2" }
+                            ]
+                        },
+                        {
+                            "rule": "one-of",
+                            "severity": "error",
+                            "columns": ["city"],
+                            "position": 2,
+                            "message": "not one of Rome, Oslo",
+                            "count": 1,
+                            "samples": [{ "line": 2, "values": ["Paris"] }]
+                        },
+                        {
+                            "rule": "length",
+                            "severity": "warning",
+                            "columns": ["note"],
+                            "position": 3,
+                            "message": "wrong length, expected at most 5 characters",
+                            "count": 1,
+                            "samples": [{ "line": 3, "values": ["too long"], "note": "8 characters" }]
+                        },
+                        {
+                            "rule": "condition",
+                            "severity": "error",
+                            "columns": ["note", "id"],
+                            "message": "large orders need a note",
+                            "count": 1,
+                            "samples": [{ "line": 5, "values": ["", "7"] }]
+                        }
+                    ]
+                },
+                { "file": "gone.csv", "status": "not-checked", "reason": "no such <file>" }
+            ]
+        })
+    );
+}
+
+#[test]
+fn junit_has_the_same_tests_for_a_good_and_a_bad_file() {
+    let bad = "id,city,note\n1,Paris,too long\n1,Rome,\n";
+    let report = check(&[("good.csv", GOOD), ("bad.csv", bad)], Format::Junit);
+    let document = Document::parse(&report).unwrap();
+    let rule = "note is not empty when id > 5";
+    assert_eq!(
+        cases(&document, "good.csv"),
+        [
+            ("file structure", "passed"),
+            ("id", "passed"),
+            ("city", "passed"),
+            ("note", "passed"),
+            ("id never repeats", "passed"),
+            (rule, "passed"),
+        ]
+    );
+    assert_eq!(
+        cases(&document, "bad.csv"),
+        [
+            ("file structure", "passed"),
+            ("id", "passed"),
+            ("city", "failure"),
+            ("note", "system-out"),
+            ("id never repeats", "failure"),
+            (rule, "passed"),
+        ]
+    );
+    assert_eq!(cases(&document, "gone.csv"), [("file structure", "error")]);
+    let totals = ["tests", "failures", "errors", "skipped"]
+        .map(|name| document.root_element().attribute(name).unwrap());
+    assert_eq!(totals, ["13", "2", "1", "0"]);
+}
+
+#[test]
+fn junit_never_passes_what_was_not_checked() {
+    let without_note = "id,city\n1,Rome\n";
+    let cut = "id,city,note\n1,Paris,\n2,Rome,\"ok\n";
+    let report = check(
+        &[("short.csv", without_note), ("cut.csv", cut)],
+        Format::Junit,
+    );
+    let document = Document::parse(&report).unwrap();
+    let rule = "note is not empty when id > 5";
+    assert_eq!(
+        cases(&document, "short.csv"),
+        [
+            ("file structure", "failure"),
+            ("id", "passed"),
+            ("city", "passed"),
+            ("note", "skipped"),
+            ("id never repeats", "passed"),
+            (rule, "skipped"),
+        ]
+    );
+    assert_eq!(
+        cases(&document, "cut.csv"),
+        [
+            ("file structure", "failure"),
+            ("id", "skipped"),
+            ("city", "failure"),
+            ("note", "skipped"),
+            ("id never repeats", "skipped"),
+            (rule, "skipped"),
+        ]
+    );
+}
+
+#[test]
+fn values_from_a_file_cannot_become_markup() {
+    let report = check(&[("<b>.csv", HOSTILE)], Format::Junit);
+    let document = Document::parse(&report).unwrap();
+    let failure = document
+        .descendants()
+        .find(|node| node.has_tag_name("failure"))
+        .unwrap();
+    let text = "not one of Rome, Oslo: 1 cell\n  line 2  \"<script>alert('1')</script>\"";
+    assert_eq!(failure.text(), Some(text));
+    assert!(report.contains("]]&gt; &amp; \\u{1b}[31m\u{fffd}"));
+
+    let page = check(&[("<b>.csv", HOSTILE)], Format::Html);
+    assert!(page.contains("&lt;script&gt;"));
+    for markup in ["<script", "<b>", "\u{1b}"] {
+        assert!(!page.contains(markup), "{markup}");
+    }
+    assert!(page.contains("content=\"default-src 'none'; style-src 'unsafe-inline'\""));
+}

@@ -5,7 +5,7 @@ use toml::Value;
 use crate::date::Moment;
 use crate::encoding::Encoding;
 use crate::number::{Decimal, NumberFormat};
-use crate::render::{counted, grouped};
+use crate::wording::{counted, grouped};
 
 use super::evidence::{Decimals, NumberEvidence, Range, TextEvidence};
 use super::notation::OtherReading;

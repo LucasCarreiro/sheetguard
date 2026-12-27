@@ -1,0 +1,145 @@
+:root {
+  color-scheme: light dark;
+  --page: #f6f7f8;
+  --card: #ffffff;
+  --text: #1c2126;
+  --soft: #59636e;
+  --line: #dde1e6;
+  --passed: #1a6b3c;
+  --warned: #8a5300;
+  --failed: #b3261e;
+  --bar: #c9d8ea;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --page: #14171a;
+    --card: #1c2024;
+    --text: #e6e9ec;
+    --soft: #a1abb5;
+    --line: #333a41;
+    --passed: #6cc490;
+    --warned: #e5b25d;
+    --failed: #f2938c;
+    --bar: #34495f;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--page);
+  color: var(--text);
+  font: 15px/1.5 system-ui, sans-serif;
+}
+
+main {
+  max-width: 60rem;
+  margin: 0 auto;
+  padding: 2rem 1rem 4rem;
+}
+
+h1 {
+  margin: 0 0 1.5rem;
+  font-size: 1.5rem;
+  line-height: 1.3;
+}
+
+h2 {
+  margin: 0;
+  font-size: 1.15rem;
+  overflow-wrap: anywhere;
+}
+
+h3 {
+  margin: 1.5rem 0 0.25rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--line);
+  font-size: 1rem;
+  overflow-wrap: anywhere;
+}
+
+p {
+  margin: 0.25rem 0;
+}
+
+section {
+  margin-top: 1rem;
+  padding: 1.25rem;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--card);
+}
+
+.verdict {
+  margin-right: 0.5rem;
+  font-size: 0.8rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+
+.passed {
+  color: var(--passed);
+}
+
+.warned {
+  color: var(--warned);
+}
+
+.failed {
+  color: var(--failed);
+}
+
+.soft {
+  color: var(--soft);
+  font-weight: 400;
+}
+
+.scroll {
+  overflow-x: auto;
+}
+
+table {
+  margin: 0.5rem 0 1rem;
+  border-collapse: collapse;
+  font-size: 0.9rem;
+}
+
+th,
+td {
+  padding: 0.3rem 1.25rem 0.3rem 0;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+}
+
+th {
+  color: var(--soft);
+  font-weight: 600;
+}
+
+td {
+  overflow-wrap: break-word;
+}
+
+ul {
+  margin: 0.5rem 0 0;
+  padding-left: 1.25rem;
+  columns: 3 14rem;
+}
+
+.number {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+code {
+  font: 0.9rem/1.5 ui-monospace, monospace;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}

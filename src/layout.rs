@@ -31,6 +31,42 @@ pub enum ColumnProblem {
     },
 }
 
+impl ColumnProblem {
+    pub fn rule(&self) -> &'static str {
+        match self {
+            Self::Missing { .. } => "missing-column",
+            Self::Unexpected { .. } => "unexpected-column",
+            Self::Repeated { .. } => "repeated-column",
+            Self::Moved { .. } => "moved-column",
+            Self::OtherType { .. } => "stored-type",
+        }
+    }
+
+    pub fn column(&self) -> &str {
+        match self {
+            Self::Missing { name, .. }
+            | Self::Unexpected { name, .. }
+            | Self::Repeated { name, .. }
+            | Self::Moved { name, .. }
+            | Self::OtherType { name, .. } => name,
+        }
+    }
+
+    pub fn position(&self) -> Option<usize> {
+        match self {
+            Self::Missing { .. } => None,
+            Self::Unexpected { position, .. }
+            | Self::Repeated { position, .. }
+            | Self::Moved { position, .. }
+            | Self::OtherType { position, .. } => Some(*position),
+        }
+    }
+
+    pub fn hides(&self, column: &str) -> bool {
+        matches!(self, Self::Missing { name, .. } | Self::OtherType { name, .. } if name == column)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Lookalike {
     pub name: String,

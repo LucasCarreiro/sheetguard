@@ -302,6 +302,51 @@ fn a_check_without_room_for_its_keys_is_not_a_verdict() {
 }
 
 #[test]
+fn writes_reports_next_to_the_text() {
+    let paths = ["report.json", "report.xml", "report.html"].map(|name| temporary(name, "old"));
+    let [json, junit, html] = &paths;
+    let plain = run(&["check", "-c", CONTRACT, BROKEN]);
+    let args = [
+        "check", "-c", CONTRACT, BROKEN, "-o", json, "-o", junit, "-o", html,
+    ];
+    let output = run(&args);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(stdout(&output), stdout(&plain));
+    for (path, format) in paths.iter().zip(["json", "junit", "html"]) {
+        let printed = run(&["check", "-c", CONTRACT, BROKEN, "--format", format]);
+        assert_eq!(printed.status.code(), Some(1));
+        assert_eq!(stdout(&printed), std::fs::read_to_string(path).unwrap());
+    }
+}
+
+#[test]
+fn a_report_never_replaces_a_data_file() {
+    let data = temporary("data.csv", "id\n1\n");
+    let output = run(&["check", "-c", CONTRACT, GOOD, "--output", &data]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(stderr(&output).contains("the name must end in .json, .xml or .html"));
+    assert_eq!(std::fs::read_to_string(&data).unwrap(), "id\n1\n");
+
+    let report = temporary("twice.json", "");
+    let output = run(&["check", "-c", CONTRACT, GOOD, "-o", &report, "-o", &report]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(stderr(&output).contains("more than one report"));
+}
+
+#[test]
+fn an_old_report_is_not_taken_for_a_new_one() {
+    let report = temporary("old.xml", "<testsuites/>");
+    let output = run(&["check", "-c", "absent.toml", GOOD, "-o", &report]);
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(std::fs::read_to_string(&report).unwrap(), "");
+
+    let output = run(&["check", "-c", CONTRACT, "absent.csv", "-o", &report]);
+    assert_eq!(output.status.code(), Some(2));
+    let written = std::fs::read_to_string(&report).unwrap();
+    assert!(written.contains("errors=\"1\""), "{written}");
+}
+
+#[test]
 fn the_readme_shows_real_output() {
     let readme = std::fs::read_to_string("README.md").unwrap();
     for (contract, file) in [

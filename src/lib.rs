@@ -9,13 +9,14 @@ mod input;
 mod keys;
 mod layout;
 mod number;
-mod render;
+mod output;
 mod report;
 mod row;
 mod row_check;
 mod rules;
 mod syntax;
 mod table;
+mod wording;
 
 pub use check::{Checker, Options};
 pub use contract::{
@@ -28,8 +29,8 @@ pub use infer::{Draft, InferError, infer};
 pub use input::{Input, open, stream};
 pub use keys::{KeySet, ReferenceError};
 pub use layout::{ColumnProblem, Lookalike};
-pub use render::render;
-pub use report::{Finding, Location, Report, Rule, Sample, Stop, Subject, Unit};
+pub use output::{CheckRun, CheckedFile, Format};
+pub use report::{Check, Finding, Location, Report, Rule, Sample, Stop, Subject, Unit};
 pub use row::ValueType;
 pub use syntax::{Comparison, Expected, ExpressionError, ExpressionProblem};
 pub use table::StoredType;
