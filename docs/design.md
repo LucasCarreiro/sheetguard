@@ -326,7 +326,7 @@ Optimizing the program as a whole, with its libraries, made checks without `uniq
 
 The programs are packed at every change, by the same jobs that run the tests. A mistake in the packaging is then found on an ordinary day and not on the day of a release. It also asks GitHub for one macOS machine instead of two.
 
-Sometimes no macOS machine is free and GitHub gives up after 15 minutes, with every other job green. A small [workflow](../.github/workflows/retry.yml) repeats the failed jobs when none of them ever started. A job that started and failed is never repeated, since that would hide a test that fails now and then.
+Sometimes no macOS machine is free and GitHub gives up after 15 minutes, with every other job green. A small [workflow](../.github/workflows/retry.yml) repeats the job when it never started. A job that started and failed is never repeated, since that would hide a test that fails now and then.
 
 A release starts from the version in `Cargo.toml`. When it has no tag yet and every test passed, the tag is created together with the release and the programs of that same run. If one system fails, nothing is published and the next change tries again.
 

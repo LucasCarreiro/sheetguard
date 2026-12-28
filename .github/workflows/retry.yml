@@ -13,15 +13,16 @@ jobs:
     if: github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt < 4
     runs-on: ubuntu-latest
     steps:
-      - name: Repeat the failed jobs if none of them ever started
+      - name: Repeat the job that failed if it never started
         env:
           GH_TOKEN: ${{ github.token }}
-          RUN: repos/${{ github.repository }}/actions/runs/${{ github.event.workflow_run.id }}
+          ACTIONS: repos/${{ github.repository }}/actions
+          RUN: ${{ github.event.workflow_run.id }}
         run: |
-          never_started="$(gh api "$RUN/jobs?per_page=100" --jq '
-            [.jobs[] | select(.conclusion == "failure") | .steps | length]
-            | length > 0 and all(. == 0)')"
-          echo "never started: $never_started"
-          if [ "$never_started" = true ]; then
-            gh api -X POST "$RUN/rerun-failed-jobs"
+          never_started="$(gh api "$ACTIONS/runs/$RUN/jobs?per_page=100" --jq '
+            [.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled")]
+            | if length > 0 and all(.steps == []) then .[0].id else empty end')"
+          echo "never started: ${never_started:-none}"
+          if [ -n "$never_started" ]; then
+            gh api -X POST "$ACTIONS/jobs/$never_started/rerun"
           fi
