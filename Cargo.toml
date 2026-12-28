@@ -19,6 +19,11 @@ panic = "deny"
 print_stdout = "deny"
 print_stderr = "deny"
 
+[profile.release]
+codegen-units = 1
+lto = "fat"
+strip = true
+
 [dependencies]
 bytes = "1.12.2"
 clap = { version = "4.6.10", features = ["derive", "wrap_help"] }

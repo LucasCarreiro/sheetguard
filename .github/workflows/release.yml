@@ -1,0 +1,91 @@
+name: release
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      is_new: ${{ steps.version.outputs.is_new }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Look for a tag with the version of Cargo.toml
+        id: version
+        run: |
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
+          tag="v$version"
+          existing="$(git ls-remote --tags origin "refs/tags/$tag")"
+          if [ -z "$existing" ]; then is_new=true; else is_new=false; fi
+          echo "$tag, new: $is_new"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "is_new=$is_new" >> "$GITHUB_OUTPUT"
+
+  binaries:
+    needs: version
+    if: needs.version.outputs.is_new == 'true'
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            system: linux-x86_64
+          - os: ubuntu-24.04-arm
+            system: linux-aarch64
+          - os: macos-latest
+            system: macos-aarch64
+          - os: windows-latest
+            system: windows-x86_64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Install stable Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - name: Build, pack and try the program
+        run: python release/package.py ${{ matrix.system }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.system }}
+          path: |
+            target/packages/*.tar.gz
+            target/packages/*.zip
+          if-no-files-found: error
+
+  publish:
+    needs: [version, binaries]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: packages
+          merge-multiple: true
+      - name: Write the checksums
+        working-directory: packages
+        run: sha256sum sheetguard-* | tee SHA256SUMS
+      - uses: actions/attest-build-provenance@v4
+        with:
+          subject-checksums: packages/SHA256SUMS
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          awk -v version="${TAG#v}" '/^## /{shown = ($2 == version); next} shown' CHANGELOG.md > notes.md
+          grep -q . notes.md
+          gh release create "$TAG" packages/* --target "$GITHUB_SHA" --title "$TAG" --notes-file notes.md
