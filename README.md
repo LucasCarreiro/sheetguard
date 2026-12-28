@@ -4,7 +4,7 @@ sheetguard checks a CSV or Parquet file against a written contract before the fi
 
 It can also compare a delivery with the one before it, because a file can meet its contract and still be wrong. Reports come as text, JSON, JUnit or HTML.
 
-It is aimed at the exports that business systems really produce: semicolons, decimal commas, day-first dates, Windows-1252 text. It can also write the first version of the contract from a file you trust. Large files are split between processors: 10 million rows take under 4 seconds on two of them.
+It is aimed at the exports that business systems really produce: semicolons, decimal commas, day-first dates, Windows-1252 text. It can also write the first version of the contract from a file you trust. Large files are split between processors: 10 million rows take 3 to 4 seconds on two of them.
 
 ```console
 $ sheetguard check --contract examples/sales.toml examples/sales_broken.csv
@@ -55,15 +55,27 @@ Line 2 shows why the notation belongs in the contract. In a file that uses decim
 
 ## Try it
 
-You need Rust 1.88 or newer and a C compiler, which builds the Zstandard library used by Parquet files.
+Download the program from the [releases](https://github.com/LucasCarreiro/sheetguard/releases/latest), as a single file that needs nothing else. On Linux:
+
+```console
+curl -L https://github.com/LucasCarreiro/sheetguard/releases/latest/download/sheetguard-linux-x86_64.tar.gz | tar xz
+./sheetguard-linux-x86_64/sheetguard --version
+```
+
+| File | For |
+| --- | --- |
+| `sheetguard-linux-x86_64.tar.gz`, `sheetguard-linux-aarch64.tar.gz` | Linux with glibc 2.34 or newer: Ubuntu 22.04, Debian 12, RHEL 9 and later |
+| `sheetguard-macos-aarch64.tar.gz` | macOS on Apple silicon |
+| `sheetguard-windows-x86_64.zip` | Windows |
+
+To build it, you need Rust 1.88 or newer and a C compiler, which builds the Zstandard library used by Parquet files:
 
 ```console
 git clone https://github.com/LucasCarreiro/sheetguard
 cd sheetguard
-cargo run -- check --contract examples/sales.toml examples/sales_broken.csv
+cargo install --path .
+sheetguard check --contract examples/sales.toml examples/sales_broken.csv
 ```
-
-To install the command, run `cargo install --path .`.
 
 A file that meets the contract gets two lines:
 
@@ -221,6 +233,7 @@ A contract is strict until it says otherwise. Every column must exist and have a
 | `column_order` | `"fixed"` | `"free"` accepts any order |
 | `extra_columns` | `"reject"` | `"allow"` ignores columns that are not in the contract |
 | `min_rows` | `1` | Fewest data rows accepted |
+| `final_newline` | `false` | `true` refuses a CSV file that does not end with a line break, because it may have been cut |
 
 ### `[[column]]`
 
@@ -240,6 +253,25 @@ A contract is strict until it says otherwise. Every column must exist and have a
 | `severity` | all | `"error"` by default; `"warning"` reports the problems of this column without failing the file |
 
 A misspelled option, or one that does not fit the column type, is an error with its line in the contract.
+
+## Damaged files
+
+A transfer that stops halfway, a disk that fills up, a page with an error saved as `sales.csv`: many programs open what is left without complaint. sheetguard refuses these files and says what happened to them.
+
+| What arrived | What the report says |
+| --- | --- |
+| A file cut in the middle of a row | `5 fields, the file ends here without a line break` |
+| A file cut in the middle of the last value, with `final_newline = true` | `no line break at the end, the file may have been cut` |
+| Space that was reserved on the disk and never written | `null bytes, as if part of the file had never been written`, with the line |
+| Two files joined into one | `the header again, as if two files had been joined`, with the line |
+| Rows without line breaks | `the header has 100,001 columns and the contract has 8, line breaks may be missing` |
+| Another format with the wrong name | `the file is a ZIP archive, such as an Excel workbook (.xlsx)`; also old Excel, gzip, Zstandard, PDF, HTML, XML and JSON |
+| Text in UTF-16, with or without a mark | `the file is UTF-16, the contract says UTF-8` |
+| A Parquet file with a page that changed | `Page CRC checksum mismatch`, when the program that wrote the file saved checksums, as Spark does |
+
+`infer` refuses all of them. When the file it learns from ends with a line break, `final_newline = true` goes into the contract.
+
+A cut at the exact end of a row leaves a file with nothing wrong in it. `min_rows` and `compare` are the ways to notice it.
 
 ## Parquet
 
@@ -282,7 +314,7 @@ The barcodes were saved as numbers, so a leading zero is already lost. A column 
 | `date` | Dates |
 | `datetime` | Timestamps, including the old INT96 kind |
 
-Options about notation (`delimiter`, `encoding`, separators, `format`) describe text, so they have no effect here. Problems are located by row, counting from 1. Timestamps stored in UTC are compared as UTC. `max_decimals` ignores zeros at the end, which come from the type of the column and not from the value.
+Options about notation (`delimiter`, `encoding`, separators, `format`, `final_newline`) describe text, so they have no effect here. Problems are located by row, counting from 1. Timestamps stored in UTC are compared as UTC. `max_decimals` ignores zeros at the end, which come from the type of the column and not from the value.
 
 Nested columns, times of day and UUIDs cannot be described by a contract. `extra_columns = "allow"` lets a file have them.
 
@@ -468,19 +500,19 @@ A file is divided between all processors, and the report is the same with any nu
 
 | 10 million rows | Checks | Threads | Time | Peak memory |
 | --- | --- | ---: | ---: | ---: |
-| CSV, 661 MiB | 9 columns and one rule | 1 | 7.34 s | 18 MiB |
-| CSV, 661 MiB | 9 columns and one rule | 2 | 3.81 s | 18 MiB |
-| CSV, 661 MiB | the same and a unique column | 2 | 5.88 s | 277 MiB |
-| CSV, 661 MiB | the same, with `--key-memory 32` | 2 | 5.96 s | 52 MiB |
-| Parquet, 308 MiB | 9 columns and one rule | 2 | 3.10 s | 26 MiB |
+| CSV, 661 MiB | 9 columns and one rule | 1 | 5.67 s | 18 MiB |
+| CSV, 661 MiB | 9 columns and one rule | 2 | 3.32 s | 18 MiB |
+| CSV, 661 MiB | the same and a unique column | 2 | 5.48 s | 277 MiB |
+| CSV, 661 MiB | the same, with `--key-memory 32` | 2 | 5.56 s | 56 MiB |
+| Parquet, 308 MiB | 9 columns and one rule | 2 | 2.72 s | 26 MiB |
 
-These are the fastest of three runs on a virtual machine with two Intel Xeon processors at 2.10 GHz. [benchmark/run.py](benchmark/run.py) writes the same files and measures them on your machine, on Linux or macOS:
+These are the fastest of three runs on a virtual machine with two Intel Xeon processors at 2.30 GHz. [benchmark/run.py](benchmark/run.py) writes the same files and measures them on your machine, on Linux or macOS:
 
 ```console
 python3 benchmark/run.py
 ```
 
-Comparing the CSV with the Parquet file takes 11.19 s and 28 MiB with two threads. All the results, with 30 million rows too, are in [docs/benchmark.md](docs/benchmark.md).
+Comparing the CSV with the Parquet file takes 8.45 s and 27 MiB with two threads. All the results, with 30 million rows too, are in [docs/benchmark.md](docs/benchmark.md).
 
 `unique` has to remember every value it has seen. These values take up to 256 MiB, or what `--key-memory` says, and the rest goes to temporary files that are deleted at the end. `--threads N` sets the number of threads.
 
@@ -490,7 +522,9 @@ Comparing the CSV with the Parquet file takes 11.19 s and 28 MiB with two thread
 | --- | --- |
 | 0 | Every file meets the contract, perhaps with warnings |
 | 1 | At least one file breaks it |
-| 2 | The contract, a file or a reference could not be used, a report could not be written or there was no room for temporary files |
+| 2 | The contract, a file or a reference could not be used, a report could not be written, there was no room for temporary files or the program itself failed |
+
+The status never depends on who reads the messages, and it is the same as the `status` in the JSON report. [docs/pipelines.md](docs/pipelines.md) shows how to use it in a script and in GitHub Actions.
 
 `compare` ends with 0 when nothing important changed, 1 when something did and 2 when the files could not be compared. `infer` ends with 0 when it wrote a contract and 2 when it did not.
 
@@ -521,7 +555,17 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
-The test suite compares the CSV reader with the `csv` crate on generated documents, checks the same data as CSV and as Parquet and expects the same verdict, and makes sure that hundreds of generated files meet the contract inferred from them. Random files, many of them broken, must give the same report with any number of threads, any block size and almost no memory for keys. Files drawn from the same source must almost never be reported as different. It also checks that the output shown in this file and in the guide to the reports is what the program prints. The Parquet files in `tests/data` were written by PyArrow and DuckDB with [tests/data/write.py](tests/data/write.py).
+Most of the behavior is tested with generated files and [proptest](https://crates.io/crates/proptest), which reduces a failure to the smallest file that still shows it:
+
+- a good file passes in any notation, and mistakes placed in it are all reported, in the right line, with nothing else;
+- with `final_newline`, a file cut at any byte inside a row never passes;
+- after random damage there is always a verdict, the same with any number of threads, and the reports can be read by JSON and XML parsers;
+- the CSV reader agrees with the `csv` crate, exact decimals with whole numbers and conditions with a direct evaluation;
+- a file always meets the contract inferred from it, and the same data has the same verdict in CSV and in Parquet.
+
+`PROPTEST_CASES=100000 cargo test --release --test properties` runs a longer search. The suite also checks that the output shown in this file and in the guide to the reports is what the program prints. The Parquet files in `tests/data` were written by PyArrow and DuckDB with [tests/data/write.py](tests/data/write.py).
+
+A new version in `Cargo.toml` becomes a release when it reaches the main branch and every test passes. [release/package.py](release/package.py) builds, packs and tries the program on each system.
 
 ## License
 

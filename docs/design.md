@@ -59,9 +59,25 @@ To find columns out of order, the positions found in the file are compared with 
 
 If the header has none of the expected columns, the check tries the other common delimiters on the header before giving up. A file with commas instead of semicolons gets that explanation rather than a list of missing columns.
 
+A file that lost its line breaks is one row, and its header has every value of the file. The first version looked for each name in the whole list and took more than a minute on a header of 3 MB, then listed each value as an unexpected column. Names are now found in one pass, and a header with a thousand columns more than the contract stops the check with one message.
+
 ### A row with the wrong number of cells
 
 It is reported once and its cells are skipped. After a missing or extra delimiter every following cell is in the wrong place, and checking them would only add noise.
+
+### Damage has a name
+
+The files that fail most badly are not wrong tables. They are half a table, or no table at all. The first versions refused most of them with a true and useless message: a gzip file had "none of the columns in the contract".
+
+Three kinds of damage are looked for:
+
+- **Another format.** The first bytes tell a ZIP archive, a gzip file or a web page from a table. Only marks that no header could have are used.
+- **Null bytes**, which are left when space is reserved for a file and the writing stops. They are a problem of the row and not of its cells. PostgreSQL refuses them in text and other programs end the text there, so a column of free text cannot let them through.
+- **The header again** in the middle of the file, when two deliveries were joined. It would otherwise give one failure for each column that is not text. With a single column it is not reported, because `word` can be a word in a list of words.
+
+The worst damage is the one that leaves a valid file. When a transfer stops inside the last cell, `web` becomes `we`, or 1250 becomes 12. The only trace is the missing line break at the end. Many programs never write one, so this cannot be a rule for everyone. It is `final_newline` in the contract, and `infer` turns it on when the good file has it, because it is a habit of the exporter like the delimiter. A test cuts good files at every kind of position and expects a failure unless the cut falls exactly between two rows.
+
+Parquet can carry a checksum for each page, and the library ignores it unless a feature is turned on. Without it, a changed bit in a column of numbers is just another number. It is now on. On 10 million rows it costs about 2%, less than the difference between two runs.
 
 ### Conditions as a small typed language
 
@@ -134,7 +150,9 @@ Floating point numbers are read through their shortest decimal form, the one tha
 
 Parquet has several compression codecs and encodings, and writing a reader would be a project of its own. The [`parquet`](https://crates.io/crates/parquet) crate from the Arrow project does that work, used here without Arrow itself. Columns are read in batches of 1,024 rows, so memory does not grow with the size of the file.
 
-Damaged files are expected input for a checker, and random changes to valid files showed that the library sometimes panics on them. Reading and decoding are wrapped so that a panic becomes a failed file with an explanation. The checks run outside the wrapper, which would otherwise hide their own mistakes.
+Damaged files are expected input for a checker, and random changes to valid files showed that the library sometimes panics on them, in 12 of 7,000 cases. Reading and decoding are wrapped so that a panic becomes a failed file with an explanation. The checks run outside the wrapper, which would otherwise hide their own mistakes.
+
+The library prints a panic before anyone can catch it, so the message of a problem already explained used to appear next to the report. The wrapper now leaves a mark that the program reads before printing.
 
 ### Writing the first contract
 
@@ -286,9 +304,33 @@ TOML has native dates, literal strings that suit regular expressions, and an una
 
 Options that do not fit the type of a column are refused with the line where they appear. A rule that is silently ignored is worse than no rule.
 
+### Tests that look for the smallest failure
+
+Examples show that a rule works. They do not show that nothing else happens, and a checker is wrong in both cases: when it misses a mistake and when it invents one.
+
+The main test builds a table together with the list of mistakes it put there. A row can have a letter in a number, a date in February 31, a lost cell, a null byte. The table is then written in a random notation, with any delimiter, encoding, line ending and quotes, and with line breaks inside cells. The report must have exactly the mistakes of the list, in the right lines. The list comes from the generator, which knows nothing about how the checker works.
+
+Conditions are tested in the same way. A random tree is written as text, with only the parentheses it needs, and evaluated directly with whole numbers and three-valued logic. If the parser gave `and` and `or` the wrong precedence, both results would differ.
+
+These tests were random programs of their own at first. They found failures, but a failure came as a file of sixty rows. [proptest](https://crates.io/crates/proptest) removes everything that is not needed, and a mistake in the generator itself, a note one character longer than the limit, came back as one row. The seeds are different in each run. A fixed seed would only repeat the cases that already pass.
+
+To know that the tests can fail, 16 mistakes were made on purpose in the code, one at a time. Two went through, and each one became a test.
+
+### One program for each system
+
+The program is built on the four systems it is published for, unpacked from its own archive and run on the examples. Nothing is published for a system where it was not tried.
+
+For Linux there were two options. A program linked with musl runs on any distribution, and one linked with glibc needs a version as new as the one it was built with. The static one was about 65% slower. On the CSV of the benchmark, with two threads, it took 5.57 s against 3.30 s. A third of its time went to copying short pieces of text, and the copy of musl is slow to start. The published program uses glibc. It needs version 2.34, from 2021, and the build fails if a newer one becomes necessary.
+
+Optimizing the program as a whole, with its libraries, made checks without `unique` 12% to 19% faster and the file a third smaller. It takes about ten seconds more to compile.
+
+A release starts from the version in `Cargo.toml`. When it has no tag yet and every test passed, the programs are built, and the tag is created together with the release. If one system fails, nothing is published and the next change tries again.
+
 ### Exit status
 
 A file that breaks the contract (1) and a check that could not run or had no sound reference (2) are different problems for whoever is on call, so a scheduler can tell them apart. A damaged Parquet file belongs to the first kind: the disk worked, the delivery did not. A read error in the middle of a file is never reported as a verdict, and neither is a full disk while keys are being written.
+
+The status has to survive what happens around the program. Rust ends a program that panics with 101, and its usual way to print an error panics when nobody can read it. With its error output closed at the other end, a check of a missing file gave 101 instead of 2. Errors are now written without that risk, and a defect of the program itself ends with 2, because the file was not checked.
 
 ## Not covered yet
 
