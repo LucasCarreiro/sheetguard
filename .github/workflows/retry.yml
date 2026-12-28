@@ -1,0 +1,27 @@
+name: retry
+
+on:
+  workflow_run:
+    workflows: [tests]
+    types: [completed]
+
+permissions:
+  actions: write
+
+jobs:
+  machines-that-never-came:
+    if: github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt < 4
+    runs-on: ubuntu-latest
+    steps:
+      - name: Repeat the failed jobs if none of them ever started
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: repos/${{ github.repository }}/actions/runs/${{ github.event.workflow_run.id }}
+        run: |
+          never_started="$(gh api "$RUN/jobs?per_page=100" --jq '
+            [.jobs[] | select(.conclusion == "failure") | .steps | length]
+            | length > 0 and all(. == 0)')"
+          echo "never started: $never_started"
+          if [ "$never_started" = true ]; then
+            gh api -X POST "$RUN/rerun-failed-jobs"
+          fi
