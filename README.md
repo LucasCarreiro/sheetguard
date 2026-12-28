@@ -96,6 +96,7 @@ delimiter = ";"
 decimal_separator = ","
 thousands_separator = "."
 null_values = ["-"]
+final_newline = true
 
 [[column]]
 name = "shipment"

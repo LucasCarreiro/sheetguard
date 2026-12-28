@@ -28,6 +28,7 @@ pub(super) struct FileDraft {
     pub numbers: NumberFormat,
     pub other_reading: Option<OtherReading>,
     pub null_values: Vec<&'static str>,
+    pub final_newline: bool,
 }
 
 impl Default for FileDraft {
@@ -38,6 +39,7 @@ impl Default for FileDraft {
             numbers: NumberFormat::PLAIN,
             other_reading: None,
             null_values: Vec::new(),
+            final_newline: false,
         }
     }
 }
@@ -160,6 +162,9 @@ impl FileDraft {
         }
         if !self.null_values.is_empty() {
             options.push(format!("null_values = {}", list(&self.null_values)));
+        }
+        if self.final_newline {
+            options.push("final_newline = true".to_owned());
         }
         for LeftOut { name, reason } in left_out {
             options.push(format!("# Left out: {}, {reason}.", quoted(name)));

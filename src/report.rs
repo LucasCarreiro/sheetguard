@@ -2,15 +2,20 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use crate::contract::Severity;
-use crate::csv::OpenQuote;
+use crate::csv::{Damage, LongRow, OpenQuote};
 use crate::encoding::Encoding;
+use crate::input::OtherFormat;
 use crate::layout::ColumnProblem;
+use crate::wording::{counted, grouped};
 
 const MAX_KEPT_CHARS: usize = 200;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Rule {
+    NullBytes,
+    RepeatedHeader,
     FieldCount,
+    FinalNewline,
     Quoting,
     Encoding,
     Required,
@@ -28,7 +33,10 @@ pub enum Rule {
 impl Rule {
     pub fn name(self) -> &'static str {
         match self {
+            Self::NullBytes => "null-bytes",
+            Self::RepeatedHeader => "repeated-header",
             Self::FieldCount => "field-count",
+            Self::FinalNewline => "final-newline",
             Self::Quoting => "quoting",
             Self::Encoding => "encoding",
             Self::Required => "required",
@@ -41,6 +49,16 @@ impl Rule {
             Self::Unique => "unique",
             Self::Reference => "reference",
             Self::Condition => "condition",
+        }
+    }
+}
+
+impl From<Damage> for Rule {
+    fn from(damage: Damage) -> Self {
+        match damage {
+            Damage::NullBytes => Self::NullBytes,
+            Damage::FieldCount => Self::FieldCount,
+            Damage::RepeatedHeader => Self::RepeatedHeader,
         }
     }
 }
@@ -155,15 +173,20 @@ pub enum Stop {
     OtherDelimiter { found: char, expected: char },
     #[error("the file has none of the columns in the contract")]
     NoKnownColumn,
+    #[error(
+        "the header has {} and the contract has {}, line breaks may be missing",
+        counted(*.found as u64, "column", "columns"),
+        grouped(*.expected as u64)
+    )]
+    TooManyColumns { found: usize, expected: usize },
+    #[error("the file {0}")]
+    OtherFormat(OtherFormat),
     #[error("the file starts like Parquet but cannot be read: {0}")]
     BrokenParquet(String),
     #[error("the quote opened at {0} is never closed")]
     UnclosedQuote(OpenQuote),
-    #[error("the row starting at line {line} is too long to be a row{}", quote_hint(.open_quote))]
-    RowTooLong {
-        line: u64,
-        open_quote: Option<OpenQuote>,
-    },
+    #[error("the row starting at line {line} is too long to be a row{}", hint(.cause))]
+    RowTooLong { line: u64, cause: Option<LongRow> },
 }
 
 impl Stop {
@@ -173,6 +196,8 @@ impl Stop {
             Self::Utf16(_) | Self::UnexpectedUtf8(_) => "file-encoding",
             Self::OtherDelimiter { .. } => "delimiter",
             Self::NoKnownColumn => "no-known-column",
+            Self::TooManyColumns { .. } => "too-many-columns",
+            Self::OtherFormat(_) => "other-format",
             Self::BrokenParquet(_) => "broken-parquet",
             Self::UnclosedQuote(_) => "unclosed-quote",
             Self::RowTooLong { .. } => "row-too-long",
@@ -180,9 +205,12 @@ impl Stop {
     }
 }
 
-fn quote_hint(quote: &Option<OpenQuote>) -> String {
-    match quote {
-        Some(quote) => format!(", look for a missing quote after {quote}"),
+fn hint(cause: &Option<LongRow>) -> String {
+    match cause {
+        Some(LongRow::OpenQuote(quote)) => format!(", look for a missing quote after {quote}"),
+        Some(LongRow::NullBytes) => {
+            " and has null bytes, as if it had never been written".to_owned()
+        }
         None => String::new(),
     }
 }

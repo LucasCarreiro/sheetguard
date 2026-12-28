@@ -11,7 +11,7 @@ use sheetguard::{
     Checker, ColumnProblem, Contract, Input, KeySet, Options, ReferenceError, Report, Rule, Stop,
     StoredType, Unit, infer, open,
 };
-use support::{Random, summary};
+use support::{Random, summary, temporary};
 use table::{Values, write_parquet};
 
 const PYARROW: [&str; 3] = [
@@ -409,7 +409,6 @@ fn a_damaged_file_fails_instead_of_crashing_or_passing_in_silence() {
     let good = std::fs::read(PYARROW[1]).unwrap();
     let contract =
         column("price", "type = \"decimal\"") + "[[column]]\nname = \"text\"\ntype = \"text\"\n";
-    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("damaged.parquet");
     let mut random = Random::new(0xDEAD);
     let mut stopped = 0;
     for round in 0..600 {
@@ -421,7 +420,7 @@ fn a_damaged_file_fails_instead_of_crashing_or_passing_in_silence() {
                 bytes[4 + random.below(good.len() - 4)] = random.below(256) as u8;
             }
         }
-        std::fs::write(&path, &bytes).unwrap();
+        let path = temporary("damaged.parquet", &bytes);
         let report = check(&contract, &path);
         match report.stop {
             Some(Stop::BrokenParquet(_)) => stopped += 1,

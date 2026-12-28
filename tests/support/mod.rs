@@ -1,6 +1,14 @@
 #![allow(dead_code)]
 
+use std::path::{Path, PathBuf};
+
 use sheetguard::{Report, Rule, Subject};
+
+pub fn temporary(name: &str, content: &[u8]) -> PathBuf {
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    std::fs::write(&path, content).unwrap();
+    path
+}
 
 pub fn summary(report: &Report) -> Vec<(String, Rule, Vec<u64>)> {
     report

@@ -5,6 +5,8 @@ mod support;
 use sheetguard::{Checker, Contract, Input, Options, Report, infer};
 use support::Random;
 
+const PLAIN: &str = "[file]\nfinal_newline = true";
+
 fn draft(input: impl AsRef<[u8]>) -> String {
     infer(Input::Csv(input.as_ref())).unwrap().to_string()
 }
@@ -43,7 +45,7 @@ fn writes_the_notation_of_the_file_and_the_type_of_each_column() {
     );
     assert_eq!(
         file_section(&contract),
-        "[file]\ndelimiter = \";\"\ndecimal_separator = \",\"\nthousands_separator = \".\"\nnull_values = [\"-\"]"
+        "[file]\ndelimiter = \";\"\ndecimal_separator = \",\"\nthousands_separator = \".\"\nnull_values = [\"-\"]\nfinal_newline = true"
     );
     assert_eq!(
         column(&contract, "code"),
@@ -97,7 +99,7 @@ fn says_when_decimal_and_thousands_cannot_be_told_apart() {
     assert!(file_section(&contract).contains(doubt), "{contract}");
 
     let contract = draft("weight,price\n1.250,0.99\n3.500,7.10\n");
-    assert_eq!(file_section(&contract), "", "{contract}");
+    assert_eq!(file_section(&contract), PLAIN, "{contract}");
 
     let contract = draft("weight;price\n1.250;0,99\n3.500;7,10\n");
     assert!(!contract.contains("# Check"), "{contract}");
@@ -150,10 +152,10 @@ fn tells_missing_values_from_words() {
     assert!(column(&contract, "country").contains("required = false # empty in 2 of 3 rows"));
 
     let contract = draft("street,price\n05 Main,1\nNA,2\n12 Oak,3\n");
-    assert_eq!(file_section(&contract), "", "{contract}");
+    assert_eq!(file_section(&contract), PLAIN, "{contract}");
 
     let contract = draft("country,price\nNA,1\nBR,\nPT,3\n");
-    assert_eq!(file_section(&contract), "", "{contract}");
+    assert_eq!(file_section(&contract), PLAIN, "{contract}");
     assert!(!column(&contract, "country").contains("required"));
 }
 
@@ -171,7 +173,7 @@ fn recognizes_windows_1252() {
     let contract = draft(b"cidade;uf\nS\xE3o Paulo;SP\nBel\xE9m;PA\n");
     assert_eq!(
         file_section(&contract),
-        "[file]\ndelimiter = \";\"\nencoding = \"windows-1252\""
+        "[file]\ndelimiter = \";\"\nencoding = \"windows-1252\"\nfinal_newline = true"
     );
     assert!(column(&contract, "cidade").contains("# max_length = 9"));
 }
@@ -255,6 +257,7 @@ fn random_file(random: &mut Random) -> String {
             file.push_str(&format!("\"{}\"", cell.replace('"', "\"\"")));
         }
     }
+    file.push_str(["", "\n"][random.below(2)]);
     file
 }
 

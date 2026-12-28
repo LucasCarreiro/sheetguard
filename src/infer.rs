@@ -6,15 +6,16 @@ mod shape;
 mod sniff;
 mod stored_column;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::fs::File;
 use std::io::{self, BufRead};
 
-use crate::csv::{Misquote, OpenQuote, ReadError, Reader, Record};
+use crate::csv::{Damage, Misquote, OpenQuote, ReadError, Reader, Record};
 use crate::encoding::{ByteOrderMark, DecodeError, Encoding, read_utf8, strip_byte_order_mark};
-use crate::input::Input;
+use crate::input::{Input, OtherFormat};
 use crate::keys::KEY_MEMORY;
 use crate::table::{Table, TableError};
+use crate::wording::grouped;
 use csv_column::{CsvColumn, NULL_MARKERS};
 pub use draft::Draft;
 use draft::{FileDraft, LeftOut};
@@ -22,12 +23,16 @@ use notation::{DateLayout, NUMBER_FORMATS, Notation};
 use sniff::sniff_delimiter;
 use stored_column::StoredColumn;
 
+const MAX_COLUMNS: usize = 5_000;
+
 #[derive(Debug, thiserror::Error)]
 pub enum InferError {
     #[error(transparent)]
     Io(#[from] io::Error),
     #[error("the file is empty")]
     Empty,
+    #[error("the file {0}")]
+    OtherFormat(OtherFormat),
     #[error("the file has no rows to learn from")]
     NoRows,
     #[error("the file is UTF-16, which is not supported")]
@@ -38,6 +43,12 @@ pub enum InferError {
         first: usize,
         second: usize,
     },
+    #[error("the header has {} columns, line breaks may be missing", grouped(*.0 as u64))]
+    TooManyColumns(usize),
+    #[error("line {0} is the header again, as if two files had been joined")]
+    RepeatedHeader(u64),
+    #[error("line {0} has null bytes, as if part of the file had never been written")]
+    NullBytes(u64),
     #[error("the header has {expected} fields and line {line} has {found}")]
     FieldCount {
         line: u64,
@@ -87,6 +98,7 @@ pub fn infer(input: Input<impl BufRead + Send>) -> Result<Draft, InferError> {
     match input {
         Input::Csv(input) => infer_csv(input),
         Input::Parquet(file) => infer_parquet(file),
+        Input::Other(format) => Err(InferError::OtherFormat(format)),
     }
 }
 
@@ -97,29 +109,26 @@ fn infer_csv(input: impl BufRead + Send) -> Result<Draft, InferError> {
     }
     let (delimiter, input) = sniff_delimiter(input)?;
     let mut reader = Reader::new(input, delimiter);
-    let mut record = Record::default();
+    let mut header = Record::default();
     let mut decoder = Decoder::default();
-    if !reader.read(&mut record)? {
+    if !reader.read(&mut header)? {
         return Err(InferError::Empty);
     }
-    let header = decoder.read_header(&record)?;
+    let names = decoder.read_header(&header)?;
     let layouts = DateLayout::all();
-    let key_memory = KEY_MEMORY / header.len();
-    let mut columns: Vec<CsvColumn> = header
+    let key_memory = KEY_MEMORY / names.len();
+    let mut columns: Vec<CsvColumn> = names
         .iter()
         .map(|_| CsvColumn::new(&layouts, key_memory))
         .collect();
     let mut rows = 0;
+    let mut record = Record::default();
+    let mut final_newline = false;
     while reader.read(&mut record)? {
         rows += 1;
+        final_newline = !record.is_unfinished();
         reject_misquoted(&record)?;
-        if record.len() != header.len() {
-            return Err(InferError::FieldCount {
-                line: record.first_line(),
-                found: record.len(),
-                expected: header.len(),
-            });
-        }
+        reject_damaged(&record, &header)?;
         for (index, column) in columns.iter_mut().enumerate() {
             column.add(decoder.read(&record, index)?, &layouts);
         }
@@ -133,7 +142,7 @@ fn infer_csv(input: impl BufRead + Send) -> Result<Draft, InferError> {
         .iter()
         .flat_map(|column| column.null_markers(&notation))
         .collect();
-    let columns = header
+    let columns = names
         .into_iter()
         .zip(columns)
         .map(|(name, column)| column.into_draft(name, &notation, &layouts, &nulls))
@@ -146,6 +155,7 @@ fn infer_csv(input: impl BufRead + Send) -> Result<Draft, InferError> {
             numbers: NUMBER_FORMATS[notation.numbers],
             other_reading: notation.other_reading,
             null_values: nulls.iter().map(|&marker| NULL_MARKERS[marker]).collect(),
+            final_newline,
         },
         columns,
         left_out: Vec::new(),
@@ -210,9 +220,24 @@ fn reject_misquoted(record: &Record) -> Result<(), InferError> {
     }
 }
 
+fn reject_damaged(record: &Record, header: &Record) -> Result<(), InferError> {
+    let line = record.first_line();
+    match record.damage(header) {
+        None => Ok(()),
+        Some(Damage::NullBytes) => Err(InferError::NullBytes(line)),
+        Some(Damage::RepeatedHeader) => Err(InferError::RepeatedHeader(line)),
+        Some(Damage::FieldCount) => Err(InferError::FieldCount {
+            line,
+            found: record.len(),
+            expected: header.len(),
+        }),
+    }
+}
+
 fn reject_repeated(names: &[String]) -> Result<(), InferError> {
+    let mut positions = HashMap::with_capacity(names.len());
     for (second, name) in names.iter().enumerate() {
-        if let Some(first) = names[..second].iter().position(|other| other == name) {
+        if let Some(first) = positions.insert(name, second) {
             return Err(InferError::RepeatedColumn {
                 name: name.clone(),
                 first: first + 1,
@@ -233,6 +258,12 @@ struct Decoder {
 impl Decoder {
     fn read_header(&mut self, record: &Record) -> Result<Vec<String>, InferError> {
         reject_misquoted(record)?;
+        if record.len() > MAX_COLUMNS {
+            return Err(InferError::TooManyColumns(record.len()));
+        }
+        if record.null_bytes() > 0 {
+            return Err(InferError::NullBytes(record.first_line()));
+        }
         let names = (0..record.len())
             .map(|field| self.read(record, field).map(str::to_owned))
             .collect::<Result<Vec<_>, _>>()?;

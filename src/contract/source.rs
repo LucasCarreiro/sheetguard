@@ -44,6 +44,7 @@ struct RawFile {
     column_order: ColumnOrder,
     extra_columns: ExtraColumns,
     min_rows: Option<u64>,
+    final_newline: bool,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -180,6 +181,7 @@ impl RawFile {
             column_order: self.column_order,
             extra_columns: self.extra_columns,
             min_rows: self.min_rows.unwrap_or(1),
+            final_newline: self.final_newline,
         })
     }
 }

@@ -1,3 +1,5 @@
+use std::collections::{HashMap, HashSet};
+
 use crate::contract::{ColumnOrder, Contract, ExtraColumns, TypeName};
 use crate::table::StoredType;
 
@@ -87,7 +89,16 @@ pub struct Layout {
 
 impl Layout {
     pub fn resolve(header: &[String], contract: &Contract) -> Self {
-        let find = |name: &str| header.iter().position(|field| field == name);
+        let mut positions = HashMap::with_capacity(header.len());
+        for (field, name) in header.iter().enumerate() {
+            positions.entry(name.as_str()).or_insert(field);
+        }
+        let find = |name: &str| positions.get(name).copied();
+        let declared: HashSet<&str> = contract
+            .columns
+            .iter()
+            .map(|column| column.name.as_str())
+            .collect();
         let bindings: Vec<Binding> = contract
             .columns
             .iter()
@@ -98,16 +109,16 @@ impl Layout {
         let mut strangers: Vec<usize> = Vec::new();
         let mut repeated = Vec::new();
         for (field, name) in header.iter().enumerate() {
-            let declared = contract.columns.iter().any(|column| column.name == *name);
+            let is_declared = declared.contains(name.as_str());
             match find(name) {
-                Some(first) if declared && first != field => {
+                Some(first) if is_declared && first != field => {
                     repeated.push(ColumnProblem::Repeated {
                         name: name.clone(),
                         first: first + 1,
                         position: field + 1,
                     });
                 }
-                _ if !declared => strangers.push(field),
+                _ if !is_declared => strangers.push(field),
                 _ => {}
             }
         }
@@ -200,7 +211,7 @@ pub fn look_alike(left: &str, right: &str) -> bool {
         return false;
     }
     let tolerance = left.len().min(right.len()) / 4;
-    edit_distance(&left, &right) <= tolerance
+    left.len().abs_diff(right.len()) <= tolerance && edit_distance(&left, &right) <= tolerance
 }
 
 fn simplify(name: &str) -> Vec<char> {

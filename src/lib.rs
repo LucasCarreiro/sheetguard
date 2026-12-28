@@ -29,11 +29,11 @@ pub use compare::{
 pub use contract::{
     Contract, ContractError, ContractProblem, Reference, Severity, TypeName, UnknownColumn,
 };
-pub use csv::{Misquote, OpenQuote};
+pub use csv::{LongRow, Misquote, OpenQuote};
 pub use date::PatternError;
 pub use encoding::{DecodeError, Encoding};
 pub use infer::{Draft, InferError, infer};
-pub use input::{Input, open, stream};
+pub use input::{Input, OtherFormat, open, stream};
 pub use keys::{KeySet, ReferenceError};
 pub use layout::{ColumnProblem, Lookalike};
 pub use output::{CheckRun, CheckedFile, CompareRun, Format};

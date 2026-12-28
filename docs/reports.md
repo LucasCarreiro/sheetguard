@@ -65,9 +65,9 @@ Values are always text, as they appear in the file.
 
 | Problems of | `rule` |
 | --- | --- |
-| the file | `empty-file`, `file-encoding`, `delimiter`, `no-known-column`, `broken-parquet`, `unclosed-quote`, `row-too-long`, `min-rows` |
+| the file | `empty-file`, `other-format`, `file-encoding`, `delimiter`, `no-known-column`, `too-many-columns`, `broken-parquet`, `unclosed-quote`, `row-too-long`, `min-rows` |
 | the header | `missing-column`, `unexpected-column`, `repeated-column`, `moved-column`, `stored-type` |
-| rows | `field-count`, `quoting` |
+| rows | `field-count`, `quoting`, `null-bytes`, `repeated-header`, `final-newline` |
 | cells | `encoding`, `required`, `type`, `decimals`, `range`, `length`, `pattern`, `one-of` |
 | more than one cell | `unique`, `reference`, `condition` |
 

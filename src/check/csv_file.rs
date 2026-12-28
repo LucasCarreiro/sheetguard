@@ -6,13 +6,16 @@ use crate::check::plan::Plan;
 use crate::check::rows::{Part, RowChecker, SourceRow};
 use crate::check::workers::in_order;
 use crate::check::{Checked, Terms};
-use crate::contract::{Column, FileRules};
-use crate::csv::{Block, Blocks, ReadError, Record};
+use crate::contract::{Column, Contract, ExtraColumns, FileRules};
+use crate::csv::{Block, Blocks, Damage, ReadError, Record};
 use crate::encoding::{ByteOrderMark, Encoding, strip_byte_order_mark};
 use crate::layout::{Layout, likely_delimiter};
 use crate::report::{Location, Report, Rule, Sample, Stop, Unit};
 use crate::row::Value;
 use crate::rules::Violation;
+use crate::wording::counted;
+
+const MAX_EXTRA_COLUMNS: usize = 1_000;
 
 pub fn check_csv(
     input: impl BufRead + Send,
@@ -27,38 +30,33 @@ pub fn check_csv(
     }
     let mut blocks = Blocks::new(input, contract.file.delimiter, block_bytes);
     let mut report = Report::default();
-    let mut record = Record::default();
-    let Some(first) = read_header(&mut blocks, &mut record, &mut report)? else {
+    let mut header = Record::default();
+    let Some(first) = read_header(&mut blocks, &mut header, &mut report)? else {
         return Ok(report.into());
     };
-    let header: Vec<String> = record
+    let names: Vec<String> = header
         .fields()
         .map(|field| readable(encoding, field).into_owned())
         .collect();
-    let layout = Layout::resolve(&header, contract);
-    if layout.bindings.is_empty() {
+    let layout = Layout::resolve(&names, contract);
+    if let Some(stop) = reject_header(&names, &layout, contract) {
         report.blank_lines += first.blank_lines();
-        report.stop = Some(match likely_delimiter(&header, contract) {
-            Some(found) => Stop::OtherDelimiter {
-                found,
-                expected: char::from(contract.file.delimiter),
-            },
-            None => Stop::NoKnownColumn,
-        });
+        report.stop = Some(stop);
         return Ok(report.into());
     }
     report.columns = layout.problems;
 
-    let plan = Plan::new(terms, header, layout.bindings, Unit::Line);
+    let plan = Plan::new(terms, names, layout.bindings, Unit::Line);
     let mut merger = Merger::new(&plan, report);
     let mut checker = RowChecker::new(&plan);
-    check_quotes(&record, &mut checker);
+    check_quotes(&header, &mut checker);
+    check_ending(&header, &mut checker);
     let _ = merger.add(Ok(checker.take_part()));
     in_order(
         terms.options.threads,
         std::iter::once(Ok(first)).chain(blocks),
         || RowChecker::new(&plan),
-        |checker, block| check_block(checker, &block?),
+        |checker, block| check_block(checker, &block?, &header),
         |part| merger.add(part),
     );
     merger.finish()
@@ -93,15 +91,34 @@ fn read_header(
     Ok(None)
 }
 
+fn reject_header(names: &[String], layout: &Layout, contract: &Contract) -> Option<Stop> {
+    let expected = contract.columns.len();
+    if layout.bindings.is_empty() {
+        return Some(match likely_delimiter(names, contract) {
+            Some(found) => Stop::OtherDelimiter {
+                found,
+                expected: char::from(contract.file.delimiter),
+            },
+            None => Stop::NoKnownColumn,
+        });
+    }
+    let is_too_wide = contract.file.extra_columns == ExtraColumns::Reject
+        && names.len() > expected + MAX_EXTRA_COLUMNS;
+    is_too_wide.then_some(Stop::TooManyColumns {
+        found: names.len(),
+        expected,
+    })
+}
+
 fn stop_for(error: ReadError) -> io::Result<Stop> {
     match error {
         ReadError::Io(error) => Err(error),
         ReadError::UnclosedQuote(quote) => Ok(Stop::UnclosedQuote(quote)),
-        ReadError::RecordTooLong { line, open_quote } => Ok(Stop::RowTooLong { line, open_quote }),
+        ReadError::RecordTooLong { line, cause } => Ok(Stop::RowTooLong { line, cause }),
     }
 }
 
-fn check_block(checker: &mut RowChecker, block: &Block) -> io::Result<Part> {
+fn check_block(checker: &mut RowChecker, block: &Block, header: &Record) -> io::Result<Part> {
     let plan = checker.plan;
     let file = &plan.terms.contract.file;
     let mut reader = block.reader();
@@ -115,11 +132,16 @@ fn check_block(checker: &mut RowChecker, block: &Block) -> io::Result<Part> {
         }
         checker.start_row();
         check_quotes(&record, checker);
-        if record.len() != plan.names.len() {
+        if let Some(damage) = record.damage(header) {
             let location = Location::line(record.first_line());
-            checker.add_row_problem(Rule::FieldCount, location, || field_count_sample(&record));
+            checker.add_row_problem(damage.into(), location, || Sample {
+                location,
+                values: Vec::new(),
+                note: describe_damage(damage, &record),
+            });
             continue;
         }
+        check_ending(&record, checker);
         let source = CsvRow {
             record: &record,
             encoding: file.encoding,
@@ -197,20 +219,33 @@ fn check_quotes(record: &Record, checker: &mut RowChecker) {
     }
 }
 
-fn field_count_sample(record: &Record) -> Sample {
-    let fields = match record.len() {
-        1 => "1 field".to_owned(),
-        count => format!("{count} fields"),
-    };
-    let (first, last) = (record.first_line(), record.last_line());
-    let note = if last > first {
-        format!("{fields}, row runs to line {last}")
-    } else {
-        fields
-    };
-    Sample {
-        location: Location::line(first),
-        values: Vec::new(),
-        note: Some(note),
+fn check_ending(record: &Record, checker: &mut RowChecker) {
+    if checker.plan.terms.contract.file.final_newline && record.is_unfinished() {
+        let location = Location::line(record.last_line());
+        checker.add_row_problem(Rule::FinalNewline, location, || Sample {
+            location,
+            values: Vec::new(),
+            note: None,
+        });
+    }
+}
+
+fn describe_damage(damage: Damage, record: &Record) -> Option<String> {
+    match damage {
+        Damage::NullBytes => {
+            let count = record.null_bytes() as u64;
+            Some(counted(count, "null byte", "null bytes"))
+        }
+        Damage::FieldCount => {
+            let mut note = counted(record.len() as u64, "field", "fields");
+            if record.last_line() > record.first_line() {
+                note += &format!(", row runs to line {}", record.last_line());
+            }
+            if record.is_unfinished() {
+                note += ", the file ends here without a line break";
+            }
+            Some(note)
+        }
+        Damage::RepeatedHeader => None,
     }
 }

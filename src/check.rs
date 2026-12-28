@@ -124,6 +124,7 @@ pub fn check_rows(input: Input<impl BufRead + Send>, terms: Terms) -> io::Result
     let mut checked = match input {
         Input::Csv(input) => csv_file::check_csv(input, terms, BLOCK_BYTES)?,
         Input::Parquet(file) => parquet_file::check_parquet(file, terms)?,
+        Input::Other(format) => Report::from(Stop::OtherFormat(format)).into(),
     };
     let Checked { report, .. } = &mut checked;
     let min_rows = terms.contract.file.min_rows;

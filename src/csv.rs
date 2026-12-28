@@ -2,6 +2,8 @@ mod blocks;
 
 use std::io::{self, BufRead};
 
+use memchr::memchr_iter;
+
 pub use blocks::{Block, Blocks};
 
 pub const MAX_RECORD_BYTES: usize = 4 * 1024 * 1024;
@@ -15,10 +17,13 @@ pub enum ReadError {
     #[error("the quote opened at {0} is never closed")]
     UnclosedQuote(OpenQuote),
     #[error("the row starting at line {line} does not end within {MAX_RECORD_BYTES} bytes")]
-    RecordTooLong {
-        line: u64,
-        open_quote: Option<OpenQuote>,
-    },
+    RecordTooLong { line: u64, cause: Option<LongRow> },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LongRow {
+    OpenQuote(OpenQuote),
+    NullBytes,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -36,6 +41,13 @@ pub enum Misquote {
     QuoteInsideText,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Damage {
+    NullBytes,
+    FieldCount,
+    RepeatedHeader,
+}
+
 #[derive(Debug, Default)]
 pub struct Record {
     bytes: Vec<u8>,
@@ -43,6 +55,7 @@ pub struct Record {
     lines: Vec<u64>,
     misquoted: Vec<(usize, Misquote)>,
     last_line: u64,
+    is_unfinished: bool,
 }
 
 impl Record {
@@ -82,7 +95,30 @@ impl Record {
     }
 
     pub fn is_misquoted(&self, index: usize) -> bool {
-        self.misquoted.iter().any(|(field, _)| *field == index)
+        let place = self
+            .misquoted
+            .binary_search_by_key(&index, |(field, _)| *field);
+        place.is_ok()
+    }
+
+    pub fn is_unfinished(&self) -> bool {
+        self.is_unfinished
+    }
+
+    pub fn null_bytes(&self) -> usize {
+        memchr_iter(0, &self.bytes).count()
+    }
+
+    pub fn damage(&self, header: &Self) -> Option<Damage> {
+        if self.null_bytes() > 0 {
+            Some(Damage::NullBytes)
+        } else if self.len() != header.len() {
+            Some(Damage::FieldCount)
+        } else if self.len() > 1 && self.bytes == header.bytes && self.ends == header.ends {
+            Some(Damage::RepeatedHeader)
+        } else {
+            None
+        }
     }
 
     fn size(&self) -> usize {
@@ -94,6 +130,7 @@ impl Record {
         self.ends.clear();
         self.lines.clear();
         self.misquoted.clear();
+        self.is_unfinished = false;
     }
 
     fn end_field(&mut self) {
@@ -229,6 +266,7 @@ impl Parser {
         }
         record.end_field();
         record.last_line = self.line;
+        record.is_unfinished = true;
         self.state = State::RecordStart;
         Ok(true)
     }
@@ -297,9 +335,11 @@ impl<R: BufRead> Reader<R> {
             let (used, complete) = self.parser.feed(input, record);
             self.input.consume(used);
             if record.size() > MAX_RECORD_BYTES {
+                let null_bytes = (record.null_bytes() > 0).then_some(LongRow::NullBytes);
+                let open_quote = self.parser.open_quote(record).map(LongRow::OpenQuote);
                 return Err(ReadError::RecordTooLong {
                     line: record.first_line(),
-                    open_quote: self.parser.open_quote(record),
+                    cause: null_bytes.or(open_quote),
                 });
             }
             if complete {
@@ -466,14 +506,15 @@ mod tests {
     #[test]
     fn gives_up_on_oversized_rows_instead_of_growing_without_limit() {
         let filler = "x".repeat(2 * MAX_RECORD_BYTES);
-        for (quote, expected) in [("", None), ("\"", Some(OpenQuote { line: 3, column: 2 }))] {
+        let open_quote = LongRow::OpenQuote(OpenQuote { line: 3, column: 2 });
+        for (quote, expected) in [("", None), ("\"", Some(open_quote))] {
             let input = format!("a,b\n\n1,{quote}{filler}{quote}\n");
             let mut reader = Reader::new(BufReader::new(input.as_bytes()), b',');
             let mut record = Record::default();
             assert!(reader.read(&mut record).unwrap());
             match reader.read(&mut record) {
-                Err(ReadError::RecordTooLong { line, open_quote }) => {
-                    assert_eq!((line, open_quote), (3, expected));
+                Err(ReadError::RecordTooLong { line, cause }) => {
+                    assert_eq!((line, cause), (3, expected));
                 }
                 other => panic!("{other:?}"),
             }
@@ -489,7 +530,7 @@ mod tests {
             reader.read(&mut Record::default()),
             Err(ReadError::RecordTooLong {
                 line: 1,
-                open_quote: None
+                cause: None
             })
         ));
     }

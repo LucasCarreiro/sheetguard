@@ -110,6 +110,7 @@ pub fn strip_byte_order_mark<R: BufRead + Send>(
     let (mark, length) = match start.as_slice() {
         [0xEF, 0xBB, 0xBF] => (Some(ByteOrderMark::Utf8), 3),
         [0xFF, 0xFE, ..] | [0xFE, 0xFF, ..] => (Some(ByteOrderMark::Utf16), 2),
+        [0, 1..=255, ..] | [1..=255, 0, ..] => (Some(ByteOrderMark::Utf16), 0),
         _ => (None, 0),
     };
     let rest = Cursor::new(start.split_off(length));
@@ -142,9 +143,11 @@ mod tests {
 
     #[test]
     fn strips_a_mark_and_returns_everything_else_untouched() {
-        let cases: [(&[u8], Option<ByteOrderMark>, &[u8]); 5] = [
+        let cases: [(&[u8], Option<ByteOrderMark>, &[u8]); 7] = [
             (b"\xEF\xBB\xBFid", Some(ByteOrderMark::Utf8), b"id"),
             (b"\xFF\xFEi\0", Some(ByteOrderMark::Utf16), b"i\0"),
+            (b"i\0d\0", Some(ByteOrderMark::Utf16), b"i\0d\0"),
+            (b"\0i\0d", Some(ByteOrderMark::Utf16), b"\0i\0d"),
             (b"id,name", None, b"id,name"),
             (b"i", None, b"i"),
             (b"", None, b""),

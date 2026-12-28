@@ -86,6 +86,11 @@ impl<'a> Plan<'a> {
                 )
             }
             Rule::Quoting => "quotes in the wrong place".to_owned(),
+            Rule::NullBytes => {
+                "null bytes, as if part of the file had never been written".to_owned()
+            }
+            Rule::RepeatedHeader => "the header again, as if two files had been joined".to_owned(),
+            Rule::FinalNewline => "no line break at the end, the file may have been cut".to_owned(),
             other => other.name().to_owned(),
         }
     }

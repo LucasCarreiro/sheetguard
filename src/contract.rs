@@ -186,6 +186,7 @@ pub(crate) struct FileRules {
     pub column_order: ColumnOrder,
     pub extra_columns: ExtraColumns,
     pub min_rows: u64,
+    pub final_newline: bool,
 }
 
 impl FileRules {

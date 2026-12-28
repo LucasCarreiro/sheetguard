@@ -51,6 +51,14 @@ pq.write_table(
     use_dictionary=False,
 )
 
+pq.write_table(
+    pa.table({"units": pa.array(range(1000, 1040), pa.int32())}),
+    TESTS / "pyarrow_checksums.parquet",
+    use_dictionary=False,
+    compression="none",
+    write_page_checksum=True,
+)
+
 duckdb.execute(
     f"""
     copy (
