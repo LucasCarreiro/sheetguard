@@ -6,7 +6,9 @@ use sheetguard::{CompareError, CompareRun, Comparer, Delivery, Drift, Options, o
 use super::arguments::CompareArgs;
 use super::error::CliError;
 use super::outputs::Outputs;
-use super::{FAILED, NOT_CHECKED, PASSED, is_standard_input, name_of, print, read_contract};
+use super::{
+    FAILED, NOT_CHECKED, PASSED, complain, is_standard_input, name_of, print, read_contract,
+};
 
 pub fn run(args: &CompareArgs, out: &mut impl Write) -> Result<u8, CliError> {
     if is_standard_input(&args.previous) && is_standard_input(&args.current) {
@@ -20,7 +22,7 @@ pub fn run(args: &CompareArgs, out: &mut impl Write) -> Result<u8, CliError> {
         Ok(drift) if drift.is_stable() => PASSED,
         Ok(_) => FAILED,
         Err(reason) => {
-            eprintln!("error: {reason}");
+            complain(format_args!("{reason}"));
             NOT_CHECKED
         }
     };

@@ -10,7 +10,9 @@ use sheetguard::{
 use super::arguments::{CheckArgs, MIB, ReferenceFile};
 use super::error::CliError;
 use super::outputs::Outputs;
-use super::{FAILED, NOT_CHECKED, PASSED, is_standard_input, name_of, print, read_contract};
+use super::{
+    FAILED, NOT_CHECKED, PASSED, complain, is_standard_input, name_of, print, read_contract,
+};
 
 pub fn run(args: &CheckArgs, out: &mut impl Write) -> Result<u8, CliError> {
     let outputs = Outputs::create(&args.outputs)?;
@@ -35,7 +37,7 @@ pub fn run(args: &CheckArgs, out: &mut impl Write) -> Result<u8, CliError> {
         };
         match &file.outcome {
             Err(reason) => {
-                eprintln!("error: {}: {reason}", file.name);
+                complain(format_args!("{}: {reason}", file.name));
                 status = NOT_CHECKED;
             }
             Ok(report) => {

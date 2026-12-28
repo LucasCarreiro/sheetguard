@@ -1,8 +1,14 @@
 #![allow(clippy::unwrap_used)]
 
+#[path = "support/program.rs"]
+mod program;
+mod support;
+
 use std::io::{ErrorKind, Write};
 use std::path::PathBuf;
-use std::process::{Command, Output, Stdio};
+use std::process::{Output, Stdio};
+
+use program::{run, sheetguard, stderr, stdout};
 
 const CONTRACT: &str = "examples/sales.toml";
 const GOOD: &str = "examples/sales_ok.csv";
@@ -16,42 +22,9 @@ const RECEIPTS_CONTRACT: &str = "examples/receipts.toml";
 const RECEIPTS: &str = "examples/receipts_july_06.csv";
 const LATER_RECEIPTS: &str = "examples/receipts_july_13.csv";
 
-fn sheetguard(args: &[&str]) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_sheetguard"));
-    command.current_dir(env!("CARGO_MANIFEST_DIR")).args(args);
-    command
-}
-
-fn run(args: &[&str]) -> Output {
-    sheetguard(args).output().unwrap()
-}
-
-fn stdout(output: &Output) -> String {
-    String::from_utf8(output.stdout.clone()).unwrap()
-}
-
-fn stderr(output: &Output) -> String {
-    String::from_utf8(output.stderr.clone()).unwrap()
-}
-
 fn temporary(name: &str, content: &str) -> String {
-    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
-    std::fs::write(&path, content).unwrap();
+    let path = support::temporary(name, content.as_bytes());
     path.to_str().unwrap().to_owned()
-}
-
-#[test]
-fn exit_status_tells_a_bad_file_from_a_failed_check() {
-    let status = |files: &[&str]| {
-        run(&[&["check", "-c", CONTRACT], files].concat())
-            .status
-            .code()
-    };
-    assert_eq!(status(&[GOOD]), Some(0));
-    assert_eq!(status(&[BROKEN]), Some(1));
-    assert_eq!(status(&["examples/absent.csv"]), Some(2));
-    assert_eq!(status(&[GOOD, BROKEN]), Some(1));
-    assert_eq!(status(&["examples/absent.csv", BROKEN]), Some(2));
 }
 
 #[test]
@@ -164,19 +137,6 @@ fn limits_the_samples_on_request() {
     assert!(text.contains(
         "  not a date in DD/MM/YYYY: 2 cells\n    line 3  \"03/14/2026\"  month 14 does not exist, day and month look swapped\n    and 1 more\n"
     ), "{text}");
-}
-
-#[test]
-fn keeps_the_verdict_when_nobody_reads_the_output() {
-    let mut child = sheetguard(&["check", "-c", CONTRACT, BROKEN])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    drop(child.stdout.take());
-    let output = child.wait_with_output().unwrap();
-    assert_eq!(output.status.code(), Some(1));
-    assert_eq!(stderr(&output), "");
 }
 
 #[test]

@@ -16,6 +16,8 @@ unsafe_code = "forbid"
 unwrap_used = "deny"
 expect_used = "deny"
 panic = "deny"
+print_stdout = "deny"
+print_stderr = "deny"
 
 [dependencies]
 bytes = "1.12.2"

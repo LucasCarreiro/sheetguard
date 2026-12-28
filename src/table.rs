@@ -2,6 +2,7 @@ mod cell;
 mod schema;
 mod shared_file;
 
+use std::cell::Cell as ThreadCell;
 use std::fs::File;
 use std::io;
 use std::panic::{self, AssertUnwindSafe};
@@ -54,8 +55,19 @@ impl TableError {
     }
 }
 
+thread_local! {
+    static IS_CONTAINED: ThreadCell<bool> = const { ThreadCell::new(false) };
+}
+
+pub fn is_panic_contained() -> bool {
+    IS_CONTAINED.get()
+}
+
 fn contain_panics<T>(read: impl FnOnce() -> Result<T, ParquetError>) -> Result<T, TableError> {
-    match panic::catch_unwind(AssertUnwindSafe(read)) {
+    IS_CONTAINED.set(true);
+    let result = panic::catch_unwind(AssertUnwindSafe(read));
+    IS_CONTAINED.set(false);
+    match result {
         Ok(result) => Ok(result?),
         Err(_) => Err(TableError::damaged("its parts contradict each other")),
     }

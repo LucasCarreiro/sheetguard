@@ -40,4 +40,4 @@ pub use output::{CheckRun, CheckedFile, CompareRun, Format};
 pub use report::{Check, Finding, Location, Report, Rule, Sample, Stop, Subject, Unit};
 pub use row::ValueType;
 pub use syntax::{Comparison, Expected, ExpressionError, ExpressionProblem};
-pub use table::StoredType;
+pub use table::{StoredType, is_panic_contained};
