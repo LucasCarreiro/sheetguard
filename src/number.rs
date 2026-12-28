@@ -298,6 +298,9 @@ fn is_scientific(text: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use proptest::prelude::*;
+    use proptest::sample::select;
+
     use super::*;
 
     const COMMA: NumberFormat = NumberFormat {
@@ -328,6 +331,7 @@ mod tests {
         for (format, text, expected) in [
             (COMMA, "12.34", NumberError::MisplacedThousands),
             (COMMA, "1234.567", NumberError::MisplacedThousands),
+            (COMMA, "1.2345.678", NumberError::MisplacedThousands),
             (COMMA, "1.2345,0", NumberError::MisplacedThousands),
             (COMMA, "1,234.5", NumberError::MisplacedThousands),
             (COMMA, "1.234.", NumberError::MisplacedThousands),
@@ -455,6 +459,85 @@ mod tests {
     fn prints_the_scale_it_was_written_with() {
         for text in ["0.01", "-0.50", "12", "-3.007"] {
             assert_eq!(plain(text).to_string(), text);
+        }
+    }
+
+    const FORMATS: [NumberFormat; 3] = [
+        NumberFormat::PLAIN,
+        COMMA,
+        NumberFormat {
+            decimal: ',',
+            thousands: Some(' '),
+        },
+    ];
+
+    fn number() -> impl Strategy<Value = Decimal> {
+        let units = prop_oneof![
+            any::<i16>().prop_map(i128::from),
+            1 - UNITS_LIMIT..UNITS_LIMIT
+        ];
+        (units, 0..=MAX_DIGITS).prop_map(|(units, scale)| Decimal { units, scale })
+    }
+
+    fn write(number: Decimal, format: NumberFormat) -> String {
+        let text = number.to_string();
+        let (whole, fraction) = text.split_once('.').unwrap_or((&text, ""));
+        let (sign, whole) = whole.split_at(usize::from(whole.starts_with('-')));
+        let mut written = sign.to_owned();
+        for (index, digit) in whole.chars().enumerate() {
+            if index > 0 && (whole.len() - index).is_multiple_of(3) {
+                written.extend(format.thousands);
+            }
+            written.push(digit);
+        }
+        if !fraction.is_empty() {
+            written.push(format.decimal);
+            written += fraction;
+        }
+        written
+    }
+
+    fn aligned(number: Decimal) -> (bool, String) {
+        let zeros = "0".repeat((MAX_DIGITS - number.scale) as usize);
+        let digits = format!("{:038}{zeros}", number.units.unsigned_abs());
+        (number.units < 0, format!("{digits:0>76}"))
+    }
+
+    proptest! {
+        #[test]
+        fn reads_back_every_number_it_writes(number in number(), format in select(&FORMATS)) {
+            let read = format.parse(&write(number, format)).unwrap();
+            prop_assert_eq!((read.units, read.scale), (number.units, number.scale));
+        }
+
+        #[test]
+        fn orders_numbers_of_any_size_like_their_digits(left in number(), right in number()) {
+            let expected = match (aligned(left), aligned(right)) {
+                ((_, left), (_, right)) if left == right && !left.contains(|digit| digit != '0') => {
+                    Ordering::Equal
+                }
+                ((false, left), (false, right)) => left.cmp(&right),
+                ((true, left), (true, right)) => right.cmp(&left),
+                ((left, _), (right, _)) => right.cmp(&left),
+            };
+            prop_assert_eq!(left.cmp(&right), expected);
+            prop_assert_eq!(left.key() == right.key(), expected == Ordering::Equal);
+        }
+
+        #[test]
+        fn calculates_like_whole_numbers(
+            (left, right) in any::<(i64, i64)>(),
+            (left_scale, right_scale) in (0..=9_u32, 0..=9_u32),
+        ) {
+            let at_nine = |units, scale| i128::from(units) * 10_i128.pow(9 - scale);
+            let sum = at_nine(left, left_scale) + at_nine(right, right_scale);
+            let product = i128::from(left) * i128::from(right);
+            let decimal = |units, scale| Decimal::from_units(units, scale).unwrap();
+            let left = decimal(left.into(), left_scale);
+            let right = decimal(right.into(), right_scale);
+            prop_assert_eq!(left.plus(right).unwrap().key(), decimal(sum, 9).key());
+            let expected = decimal(product, left_scale + right_scale);
+            prop_assert_eq!(left.times(right).unwrap().key(), expected.key());
         }
     }
 }

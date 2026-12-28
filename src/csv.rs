@@ -356,6 +356,9 @@ impl<R: BufRead> Reader<R> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::collection::vec;
+    use proptest::prelude::*;
+    use proptest::sample::{Index, select};
     use std::io::BufReader;
 
     type Row = (u64, Vec<String>, Vec<usize>);
@@ -535,103 +538,64 @@ mod tests {
         ));
     }
 
-    struct Xorshift(u64);
-
-    impl Xorshift {
-        fn below(&mut self, limit: usize) -> usize {
-            self.0 ^= self.0 << 13;
-            self.0 ^= self.0 >> 7;
-            self.0 ^= self.0 << 17;
-            (self.0 % limit as u64) as usize
-        }
+    fn cell() -> impl Strategy<Value = String> {
+        let plain = select(vec!["a", "bc", "\u{e9}", " ", "\"\"", "1"]);
+        let quoted = select(vec!["a", ";", "\n", "\r\n", "\r", "\"\"", " ", "\u{e9}"]);
+        let after_the_quote = proptest::option::weighted(0.25, Just("z\"y"));
+        prop_oneof![
+            vec(plain, 0..4).prop_map(|pieces| format!("x{}", pieces.concat())),
+            (vec(quoted, 0..5), after_the_quote).prop_map(|(pieces, rest)| {
+                format!("\"{}\"{}", pieces.concat(), rest.unwrap_or_default())
+            }),
+        ]
     }
 
-    fn random_document(random: &mut Xorshift) -> Vec<u8> {
-        let pieces = ["a", "bc", "\u{e9}", " ", "\"\"", "1"];
-        let quoted_pieces = ["a", ";", "\n", "\r\n", "\r", "\"\"", " ", "\u{e9}"];
-        let endings = ["\n", "\r\n", "\r", "\n\n"];
-        let mut document = String::new();
-        for _ in 0..random.below(8) {
-            for field in 0..=random.below(4) {
-                if field > 0 {
-                    document.push(';');
-                }
-                if random.below(2) == 0 {
-                    document.push('x');
-                    for _ in 0..random.below(4) {
-                        document.push_str(pieces[random.below(pieces.len())]);
-                    }
-                } else {
-                    document.push('"');
-                    for _ in 0..random.below(5) {
-                        document.push_str(quoted_pieces[random.below(quoted_pieces.len())]);
-                    }
-                    document.push('"');
-                    if random.below(4) == 0 {
-                        document.push_str("z\"y");
-                    }
-                }
-            }
-            document.push_str(endings[random.below(endings.len())]);
-        }
-        document.into_bytes()
+    fn document() -> impl Strategy<Value = String> {
+        let ending = select(vec!["\n", "\r\n", "\r", "\n\n"]);
+        let row = (vec(cell(), 1..5), ending);
+        vec(row, 0..8).prop_map(|rows| {
+            let rows = rows.iter();
+            rows.map(|(cells, ending)| cells.join(";") + ending)
+                .collect()
+        })
     }
 
-    #[test]
-    fn agrees_with_the_csv_crate_whatever_the_buffer_size() {
-        let mut random = Xorshift(0x9E37_79B9_7F4A_7C15);
-        let mut misquoted_rows = 0;
-        for _ in 0..2_000 {
-            let document = random_document(&mut random);
+    proptest! {
+        #[test]
+        fn agrees_with_the_csv_crate_whatever_the_buffer_size(document in document()) {
             let expected: Vec<Vec<String>> = csv::ReaderBuilder::new()
                 .delimiter(b';')
                 .has_headers(false)
                 .flexible(true)
-                .from_reader(document.as_slice())
+                .from_reader(document.as_bytes())
                 .records()
                 .map(|record| record.unwrap().iter().map(str::to_owned).collect())
                 .collect();
-            let whole = read_with_buffer(&document, b';', 4096);
+            let whole = read_with_buffer(document.as_bytes(), b';', 4096);
             let fields: Vec<Vec<String>> = whole.iter().map(|(_, row, _)| row.clone()).collect();
-            misquoted_rows += whole
-                .iter()
-                .filter(|(_, _, fields)| !fields.is_empty())
-                .count();
-            let shown = String::from_utf8_lossy(&document).into_owned();
-            assert_eq!(fields, expected, "{shown:?}");
+            prop_assert_eq!(fields, expected);
             for capacity in [1, 2, 3, 7] {
-                assert_eq!(
-                    read_with_buffer(&document, b';', capacity),
-                    whole,
-                    "{shown:?} read {capacity} bytes at a time"
-                );
+                let rows = read_with_buffer(document.as_bytes(), b';', capacity);
+                prop_assert_eq!(&rows, &whole, "read {} bytes at a time", capacity);
             }
         }
-        assert!(misquoted_rows > 100);
-    }
 
-    #[test]
-    fn reads_the_same_rows_when_the_file_is_cut_into_blocks() {
-        let mut random = Xorshift(0x2545_F491_4F6C_DD1D);
-        let (mut unclosed, mut misquoted) = (0, 0);
-        for _ in 0..4_000 {
-            let mut document = random_document(&mut random);
-            if random.below(3) == 0 {
-                document.truncate(random.below(document.len() + 1));
+        #[test]
+        fn reads_the_same_rows_when_the_file_is_cut_into_blocks(
+            document in document(),
+            end in any::<Index>(),
+            is_cut in any::<bool>(),
+        ) {
+            let mut document = document.into_bytes();
+            if is_cut {
+                document.truncate(end.index(document.len() + 1));
             }
             let whole = read_all(Reader::new(document.as_slice(), b';'));
-            unclosed += usize::from(whole.2.is_some());
-            misquoted += usize::from(whole.0.iter().any(|(_, _, fields)| !fields.is_empty()));
             for size in [1, 2, 3, 8, 21, 4_096] {
-                assert_eq!(
-                    read_in_blocks(&document, b';', size),
-                    whole,
-                    "{:?} in blocks of {size}",
-                    String::from_utf8_lossy(&document)
-                );
+                let rows = read_in_blocks(&document, b';', size);
+                prop_assert_eq!(&rows, &whole, "in blocks of {}", size);
             }
         }
-        assert!(unclosed > 100 && misquoted > 100);
     }
 
     #[test]

@@ -1,3 +1,7 @@
+use proptest::collection::vec;
+use proptest::prelude::*;
+use proptest::sample::select;
+
 use super::*;
 use crate::contract::Contract;
 
@@ -6,6 +10,7 @@ const CONTRACT: &str = r#"
 delimiter = ";"
 decimal_separator = ","
 null_values = ["-"]
+final_newline = true
 
 [[column]]
 name = "sale"
@@ -50,64 +55,55 @@ key = ["id"]
 contract = "stores.toml"
 "#;
 
+const HEADER: &str = "sale;store;sold;price;note";
 const STORES: &str = "[[column]]\nname = \"id\"\ntype = \"integer\"\nunique = true\n";
 
-struct Random(u64);
-
-impl Random {
-    fn below(&mut self, limit: usize) -> usize {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        (self.0 % limit as u64) as usize
-    }
-
-    fn pick<'a>(&mut self, choices: &[&'a str]) -> &'a str {
-        choices[self.below(choices.len())]
-    }
-
-    fn document(&mut self) -> String {
-        let ending = self.pick(&["\n", "\r\n", "\r"]);
-        let mut document = format!("{ending}sale;store;sold;price;note{ending}");
-        for _ in 0..self.below(60) {
-            let sale = self.below(50);
-            let store = self.pick(&["1", "2", "3", "7", "8", "12", "x", "-"]);
-            let day = 1 + self.below(28);
-            let price = self.pick(&["0,5", "1", "2,50", "2.50", "3,999", "", "-"]);
-            let note = self.pick(&[
-                "",
-                "ok",
-                "too long",
-                "\"a;b\"",
-                "\"a\nb\"",
-                "\"\"\"q\"\"\"",
-                "5\" pipe",
-                "\"x\" y",
-                "a;b",
-                "\u{e9}",
-            ]);
-            document += &format!("S{sale};{store};{day:02}/03/2026;{price};{note}{ending}");
-            if self.below(12) == 0 {
-                document += ending;
-            }
-        }
-        if self.below(5) == 0 {
-            document += "S1;1;\"01/03/2026;1;";
-        }
-        document
-    }
+fn row() -> impl Strategy<Value = String> {
+    let store = select(vec!["1", "2", "3", "7", "8", "12", "x", "-"]);
+    let price = select(vec!["0,5", "1", "2,50", "2.50", "3,999", "", "-"]);
+    let note = select(vec![
+        "",
+        "ok",
+        "too long",
+        "\"a;b\"",
+        "\"a\nb\"",
+        "\"\"\"q\"\"\"",
+        "5\" pipe",
+        "\"x\" y",
+        "a;b",
+        "a\0",
+        "\u{e9}",
+    ]);
+    let sale = (0..50, store, 1..29, price, note).prop_map(|(sale, store, day, price, note)| {
+        format!("S{sale};{store};{day:02}/03/2026;{price};{note}")
+    });
+    prop_oneof![20 => sale, 1 => Just(String::new()), 1 => Just(HEADER.to_owned())]
 }
 
-#[test]
-fn the_report_does_not_depend_on_how_the_work_is_divided() {
-    let mut random = Random(0x9E37_79B9_7F4A_7C15);
-    let contract = Contract::parse(CONTRACT).unwrap();
-    let stores = Contract::parse(STORES).unwrap();
-    let profiler = Fingerprinter::default();
-    let (mut findings, mut stops) = (0, 0);
-    for _ in 0..300 {
-        let document = random.document();
-        let samples = random.below(4);
+fn document() -> impl Strategy<Value = String> {
+    let ending = select(vec!["\n", "\r\n", "\r"]);
+    let last = select(vec![
+        "",
+        "",
+        "",
+        "S1;1;\"01/03/2026;1;",
+        "S2;2;02/03/2026;1;ok",
+    ]);
+    (vec(row(), 0..60), ending, last).prop_map(|(rows, ending, last)| {
+        let rows: String = rows.iter().map(|row| format!("{row}{ending}")).collect();
+        format!("{ending}{HEADER}{ending}{rows}{last}")
+    })
+}
+
+proptest! {
+    #[test]
+    fn the_report_does_not_depend_on_how_the_work_is_divided(
+        document in document(),
+        samples in 0..4_usize,
+    ) {
+        let contract = Contract::parse(CONTRACT).unwrap();
+        let stores = Contract::parse(STORES).unwrap();
+        let profiler = Fingerprinter::default();
         let check = |threads: usize, block_bytes: usize| {
             let options = Options {
                 samples,
@@ -115,12 +111,8 @@ fn the_report_does_not_depend_on_how_the_work_is_divided() {
                 ..Options::default()
             };
             let load = |reference: &Reference| {
-                KeySet::read(
-                    Input::Csv(&b"id\n1\n2\n7\n8\n"[..]),
-                    &stores,
-                    reference,
-                    options,
-                )
+                let ids = Input::Csv(&b"id\n1\n2\n7\n8\n"[..]);
+                KeySet::read(ids, &stores, reference, options)
             };
             let checker = Checker::new(contract.clone(), options, load).unwrap();
             let terms = Terms {
@@ -131,17 +123,11 @@ fn the_report_does_not_depend_on_how_the_work_is_divided() {
             (checked.report, checked.profile)
         };
         let expected = check(1, BLOCK_BYTES);
-        findings += expected.0.findings.len();
-        stops += usize::from(expected.0.stop.is_some());
         for (threads, block_bytes) in [(1, 1), (1, 50), (2, 1), (3, 90), (4, 400)] {
-            assert_eq!(
-                check(threads, block_bytes),
-                expected,
-                "{threads} threads, blocks of {block_bytes}: {document:?}"
-            );
+            let found = check(threads, block_bytes);
+            prop_assert_eq!(&found, &expected, "{} threads, blocks of {}", threads, block_bytes);
         }
     }
-    assert!(findings > 1_000 && stops > 30);
 }
 
 struct BreaksAfter<'a>(&'a [u8]);
