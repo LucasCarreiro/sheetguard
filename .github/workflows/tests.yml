@@ -16,7 +16,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest, macos-latest]
+        include:
+          - os: ubuntu-24.04
+            system: linux-x86_64
+          - os: ubuntu-24.04-arm
+            system: linux-aarch64
+          - os: macos-latest
+            system: macos-aarch64
+          - os: windows-latest
+            system: windows-x86_64
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -27,6 +35,19 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Build, pack and try the program
+        run: python release/package.py ${{ matrix.system }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.system }}
+          path: |
+            target/packages/*.tar.gz
+            target/packages/*.zip
+          if-no-files-found: error
+          retention-days: 7
 
   minimum-supported-version:
     runs-on: ubuntu-latest

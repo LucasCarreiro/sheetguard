@@ -269,7 +269,7 @@ A transfer that stops halfway, a disk that fills up, a page with an error saved 
 | Text in UTF-16, with or without a mark | `the file is UTF-16, the contract says UTF-8` |
 | A Parquet file with a page that changed | `Page CRC checksum mismatch`, when the program that wrote the file saved checksums, as Spark does |
 
-`infer` refuses all of them. When the file it learns from ends with a line break, `final_newline = true` goes into the contract.
+`infer` refuses them too, except the cut in the last value: to `infer`, that is a file that does not end with a line break. When the good file ends with one, `final_newline = true` goes into the contract.
 
 A cut at the exact end of a row leaves a file with nothing wrong in it. `min_rows` and `compare` are the ways to notice it.
 
