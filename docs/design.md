@@ -10,10 +10,22 @@ sheetguard sits between the arrival and the load. It answers one question, "is t
 
 | Tool | What it is | Why not just use it |
 | --- | --- | --- |
+| [Frictionless](https://github.com/frictionlessdata/frictionless-py) | Python framework around [Table Schema](https://specs.frictionlessdata.io/table-schema/), for many formats and sources | The closest one. It knows about decimal and thousands separators, and forgives them |
 | [csv-validator](https://digital-preservation.github.io/csv-validator) | Scala program with its own CSV Schema language, made for digital archives | Needs a Java runtime; the schema language is a grammar to learn |
 | [CSV Blueprint](https://github.com/JBZoo/CSV-Blueprint) | PHP tool with YAML schemas and a very long list of rules | The number of rules is its strength; here the goal is a contract that fits on one screen |
 | [qsv validate](https://github.com/jqnatividad/qsv) | Part of a large CSV toolkit, driven by JSON Schema | JSON Schema describes JSON values, and `1.249,90` or `31/12/2026` are not JSON numbers or dates |
 | [datacontract-cli](https://pypi.org/project/datacontract-cli/) | Python tool for the Open Data Contract Standard, with many data sources | Broader scope: it covers whole platforms, this covers one file on disk |
+
+Frictionless reads a number by removing the thousands separator wherever it is:
+
+```pycon
+>>> from frictionless import Field
+>>> price = {"name": "price", "type": "number", "decimalChar": ",", "groupChar": "."}
+>>> Field.from_descriptor(price).read_cell("12.34")
+(Decimal('1234'), None)
+```
+
+That is version 5.21.0. With the contract of `examples/sales.toml` written as a schema, it finds nothing wrong in line 2 of [examples/sales_broken.csv](../examples/sales_broken.csv) or in the quotes of line 8. Being a Python library with many formats has a price too: [the same checks](benchmark.md#next-to-frictionless) take about 30 times longer.
 
 What sheetguard tries to do differently:
 
@@ -21,7 +33,57 @@ What sheetguard tries to do differently:
 2. **Failures are explained by cause.** `12.34` in a decimal-comma file is "thousands separator in the wrong place", `7,89E+12` is "scientific notation", `03/14/2026` is "day and month look swapped".
 3. **One mistake gives one message.** A renamed column, a moved column or a million identical bad cells are each reported once, with a count.
 
-## Decisions
+## Map of the code
+
+```mermaid
+flowchart TB
+    csv[CSV file or standard input] --> blocks[Blocks of 1 MiB<br>that end where a row ends]
+    parquet[Parquet file] --> slices[Slices of 65,536 rows]
+    blocks --> checkers
+    slices --> checkers
+    contract[Contract in TOML] --> plan[Plan<br>columns found in the header,<br>rules to apply]
+    plan --> checkers[One checker for each thread<br>cell, value, rules]
+    checkers --> merger[Merger<br>in the order of the file]
+    keys[(Keys of unique<br>columns, in memory<br>and then on disk)] <--> merger
+    merger --> report[Report]
+    report --> text & json[JSON] & junit[JUnit] & html[HTML]
+```
+
+| Where | What it does |
+| --- | --- |
+| `src/cli` | Arguments, one file for each command, report files and the exit status |
+| `src/input.rs` | Tells CSV, Parquet and other formats apart by the first bytes |
+| `src/csv.rs`, `src/csv` | The CSV reader and the search for places to cut a file |
+| `src/table.rs`, `src/table` | Parquet: stored types, cells and one file shared by several threads |
+| `src/contract.rs`, `src/contract` | The contract and the mistakes it can have, each with its line |
+| `src/syntax.rs`, `src/condition.rs` | The language of the conditions: parser, types and evaluation |
+| `src/number.rs`, `src/date.rs` | Exact decimals and dates with a fixed layout |
+| `src/check.rs`, `src/check` | One module for each format, the checker of a row, the threads and the merger |
+| `src/keys.rs`, `src/keys` | Fingerprints, the table of keys and the temporary files |
+| `src/infer.rs`, `src/infer` | The first contract, from what was seen in a good file |
+| `src/profile.rs`, `src/compare.rs` | A summary of each column and the difference between two of them |
+| `src/output.rs`, `src/output` | One list of problems and a module for each format |
+
+The library never opens a file named in a contract and never prints. `src/cli` does both, which lets the tests run whole checks on bytes in memory.
+
+## What can be relied on
+
+Each of these is a property, tested with generated files.
+
+| Promise | Test |
+| --- | --- |
+| Every mistake is reported in its line, and nothing else is | `finds_every_defect_and_nothing_else` in [tests/properties.rs](../tests/properties.rs) |
+| With `final_newline`, a file cut inside a row never passes | `a_file_cut_inside_a_row_never_passes` in the same file |
+| Any damage ends in a verdict, and the reports can be read | `any_damage_gives_a_verdict_and_reports_that_can_be_read` in the same file |
+| The number of threads and the size of the blocks do not change a report | `the_report_does_not_depend_on_how_the_work_is_divided` in [src/check/tests.rs](../src/check/tests.rs) |
+| The same repeated keys are found with any amount of memory | `finds_the_same_repeats_with_any_amount_of_memory` in [src/keys/unique.rs](../src/keys/unique.rs) |
+| The same data has the same verdict in CSV and in Parquet | `gives_the_same_verdict_for_the_same_data_in_both_formats` in [tests/parquet.rs](../tests/parquet.rs) |
+| A file meets the contract written from it | `a_file_always_meets_the_contract_written_from_it` in [tests/infer.rs](../tests/infer.rs) |
+| Two files from the same source are rarely a change | `chance_alone_is_rarely_a_change` in [tests/compare.rs](../tests/compare.rs) |
+
+That memory does not grow with the file is measured in [benchmark.md](benchmark.md). [tests/exit_status.rs](../tests/exit_status.rs) goes through the ways a run can end without a check, and all of them must give 2.
+
+## Reading a file
 
 ### A CSV reader of its own
 
@@ -73,11 +135,49 @@ Three kinds of damage are looked for:
 
 - **Another format.** The first bytes tell a ZIP archive, a gzip file or a web page from a table. Only marks that no header could have are used.
 - **Null bytes**, which are left when space is reserved for a file and the writing stops. They are a problem of the row and not of its cells. PostgreSQL refuses them in text and other programs end the text there, so a column of free text cannot let them through.
-- **The header again** in the middle of the file, when two deliveries were joined. It would otherwise give one failure for each column that is not text. With a single column it is not reported, because `word` can be a word in a list of words.
+- **The header again** in the middle of the file, when two deliveries were joined. It would otherwise give one failure for each column that is not text. With a single column it is not reported, because `word` can be a word in a list of words. Excel starts every CSV in UTF-8 with an invisible mark, so the second header of such a file is not equal to the first until the mark is set aside.
 
 The worst damage is the one that leaves a valid file. When a transfer stops inside the last cell, `web` becomes `we`, or 1250 becomes 12. The only trace is the missing line break at the end. Many programs never write one, so this cannot be a rule for everyone. It is `final_newline` in the contract, and `infer` turns it on when the good file has it, because it is a habit of the exporter like the delimiter. A test cuts good files at every kind of position and expects a failure unless the cut falls exactly between two rows.
 
 Parquet can carry a checksum for each page, and the library ignores it unless a feature is turned on. Without it, a changed bit in a column of numbers is just another number. It is now on. On 10 million rows it costs about 2%, less than the difference between two runs.
+
+## Two formats, one set of rules
+
+### One set of rules, two file formats
+
+The checks do not know where a row came from. Each format has a small module that opens the file, matches the columns and turns every cell into a value (text, exact number, date) or into the reason why it has none. From there on, ranges, patterns, conditions, keys and the report are the same code. A test writes the same random rows as CSV and as Parquet and expects the same failures in the same places.
+
+The alternative was to turn Parquet values into text and send them through the CSV path. It would need less code, but it would hide what matters most in a typed file: that a barcode was saved as a number, or a date as text.
+
+### Stored types
+
+A Parquet column has one type for the whole file, so a wrong type is a problem of the column. It is reported once, with the type that was found, and its cells are left alone.
+
+Which stored types satisfy which contract types is a decision, not a fact:
+
+- **Integers do not satisfy `text`.** A code saved as a number has lost its leading zeros.
+- **Floating point does not satisfy `integer`**, even when every value is whole. Whatever loads the file will see the stored type.
+- **Decimals without decimal places satisfy `integer`**, since some databases export every integer that way.
+- **Timestamps do not satisfy `date`.** pandas writes dates as timestamps at midnight, and it is better to learn that here than from a join that finds nothing.
+- **A column with no type**, which some programs write when every value is missing, satisfies anything. `required` already decides if that is acceptable.
+
+Floating point numbers are read through their shortest decimal form, the one that gives the same bits back. 19.99 is then exactly 19.99, and the result of 11.2 * 3 shows all of its noise.
+
+### The Parquet library
+
+Parquet has several compression codecs and encodings, and writing a reader would be a project of its own. The [`parquet`](https://crates.io/crates/parquet) crate from the Arrow project does that work, used here without Arrow itself. Columns are read in batches of 1,024 rows, so memory does not grow with the size of the file.
+
+Damaged files are expected input for a checker, and random changes to valid files showed that the library sometimes panics on them, in 12 of 7,000 cases. Reading and decoding are wrapped so that a panic becomes a failed file with an explanation. The checks run outside the wrapper, which would otherwise hide their own mistakes.
+
+The library prints a panic before anyone can catch it, so the message of a problem already explained used to appear next to the report. The wrapper now leaves a mark that the program reads before printing.
+
+## Rules
+
+### Contract format
+
+TOML has native dates, literal strings that suit regular expressions, and an unambiguous syntax. YAML was the alternative and was dropped for its implicit conversions: many parsers read an unquoted `NO` as false, which is a bad surprise in a list of accepted country codes.
+
+Options that do not fit the type of a column are refused with the line where they appear. A rule that is silently ignored is worse than no rule.
 
 ### Conditions as a small typed language
 
@@ -126,33 +226,11 @@ The types of both keys are compared before reading anything. Text `"007"` and nu
 
 References inside the contract of the other file are not followed. Cycles are therefore harmless, and a file can refer to itself, as in a list of employees with their managers.
 
-### One set of rules, two file formats
+### Severity
 
-The checks do not know where a row came from. Each format has a small module that opens the file, matches the columns and turns every cell into a value (text, exact number, date) or into the reason why it has none. From there on, ranges, patterns, conditions, keys and the report are the same code. A test writes the same random rows as CSV and as Parquet and expects the same failures in the same places.
+A warning is listed but does not change the exit status. `severity` belongs to a whole column instead of each of its options. Mixing both in one column usually means a second, softer limit, and a `[[rule]]` covers that: `min = 1` stays an error in the column and `check = "quantity <= 1000"` is a warning in a rule. Problems of structure, such as a missing column or a row of the wrong width, are always errors because the rest of the check depends on them.
 
-The alternative was to turn Parquet values into text and send them through the CSV path. It would need less code, but it would hide what matters most in a typed file: that a barcode was saved as a number, or a date as text.
-
-### Stored types
-
-A Parquet column has one type for the whole file, so a wrong type is a problem of the column. It is reported once, with the type that was found, and its cells are left alone.
-
-Which stored types satisfy which contract types is a decision, not a fact:
-
-- **Integers do not satisfy `text`.** A code saved as a number has lost its leading zeros.
-- **Floating point does not satisfy `integer`**, even when every value is whole. Whatever loads the file will see the stored type.
-- **Decimals without decimal places satisfy `integer`**, since some databases export every integer that way.
-- **Timestamps do not satisfy `date`.** pandas writes dates as timestamps at midnight, and it is better to learn that here than from a join that finds nothing.
-- **A column with no type**, which some programs write when every value is missing, satisfies anything. `required` already decides if that is acceptable.
-
-Floating point numbers are read through their shortest decimal form, the one that gives the same bits back. 19.99 is then exactly 19.99, and the result of 11.2 * 3 shows all of its noise.
-
-### The Parquet library
-
-Parquet has several compression codecs and encodings, and writing a reader would be a project of its own. The [`parquet`](https://crates.io/crates/parquet) crate from the Arrow project does that work, used here without Arrow itself. Columns are read in batches of 1,024 rows, so memory does not grow with the size of the file.
-
-Damaged files are expected input for a checker, and random changes to valid files showed that the library sometimes panics on them, in 12 of 7,000 cases. Reading and decoding are wrapped so that a panic becomes a failed file with an explanation. The checks run outside the wrapper, which would otherwise hide their own mistakes.
-
-The library prints a panic before anyone can catch it, so the message of a problem already explained used to appear next to the report. The wrapper now leaves a mark that the program reads before printing.
+`--strict` turns warnings into errors before counting, so the report and the exit status cannot disagree.
 
 ### Writing the first contract
 
@@ -172,11 +250,7 @@ What becomes a rule depends on whether it should hold tomorrow:
 
 The file must meet the contract written from it. This is tested with random files, also after turning every comment with a limit into a rule. The first version failed that test for a column of 13-digit codes with a `None` among them.
 
-### Severity
-
-A warning is listed but does not change the exit status. `severity` belongs to a whole column instead of each of its options. Mixing both in one column usually means a second, softer limit, and a `[[rule]]` covers that: `min = 1` stays an error in the column and `check = "quantity <= 1000"` is a warning in a rule. Problems of structure, such as a missing column or a row of the wrong width, are always errors because the rest of the check depends on them.
-
-`--strict` turns warnings into errors before counting, so the report and the exit status cannot disagree.
+## Speed and memory
 
 ### Checking a CSV file in parallel
 
@@ -228,6 +302,8 @@ Each thread holds one block of CSV, and Parquet columns are decoded 1,024 rows a
 
 Keys are the exception, up to the limit described above. `infer` uses the same table while it looks for a column that never repeats, and forgets the keys of a column at its first repetition.
 
+## Reports
+
 ### One list of problems for every format
 
 Text, JSON, JUnit and HTML could each walk through the result of a check and describe it. They would soon disagree about what counts as a problem. Instead, the result is first turned into one list, where a missing column, a file that ends early and a value out of range have the same shape: a rule, the columns, a message, a count and samples. Each format only decides how to show that list. A program that reads the JSON needs one loop, whatever went wrong.
@@ -244,9 +320,19 @@ This raises a question that text can leave open. When a file ends in the middle 
 
 JUnit has no warnings. A test with warnings passes, as the exit status does, and the text goes to `system-out`.
 
-### A page that shows hostile text
+### Text from a file nobody trusts
 
-The HTML report shows text from a file nobody trusts, and it will be opened by people in their mail. All text goes through one function that escapes it, and a content security policy in the page forbids scripts and anything from the network. Either one stops a script on its own. A test uses markup in file names and values.
+The HTML report shows text from the file, and it will be opened by people in their mail. All text goes through one function that escapes it, and a content security policy in the page forbids scripts and anything from the network. Either one stops a script on its own. A test uses markup in file names and values.
+
+Text that nobody meant as an attack can also mislead. `web` with a zero-width space at the end is not in the list of channels, and the report used to say so next to a value that looked right. Letters that take no space, that look like a common space, that turn the direction of the text or that control a terminal are now written by their number, as in `web\u{200b}`. The names of the files go through the same function.
+
+### Exit status
+
+A file that breaks the contract (1) and a check that could not run or had no sound reference (2) are different problems for whoever is on call, so a scheduler can tell them apart. A damaged Parquet file belongs to the first kind: the disk worked, the delivery did not. A read error in the middle of a file is never reported as a verdict, and neither is a full disk while keys are being written.
+
+The status has to survive what happens around the program. Rust ends a program that panics with 101, and its usual way to print an error panics when nobody can read it. With its error output closed at the other end, a check of a missing file gave 101 instead of 2. Errors are now written without that risk, and a defect of the program itself ends with 2, because the file was not checked.
+
+## Comparing two deliveries
 
 ### What `compare` compares
 
@@ -298,11 +384,7 @@ The same store also moves the distribution of the store numbers. When the values
 
 A common mistake is to send yesterday's file with a new name, and it would look perfectly stable. Each row is turned into a 128-bit fingerprint like the ones used for keys, and the fingerprints of a file are added up. Addition does not depend on order, so a file sorted in another way, or converted to Parquet, still has the same sum.
 
-### Contract format
-
-TOML has native dates, literal strings that suit regular expressions, and an unambiguous syntax. YAML was the alternative and was dropped for its implicit conversions: many parsers read an unquoted `NO` as false, which is a bad surprise in a list of accepted country codes.
-
-Options that do not fit the type of a column are refused with the line where they appear. A rule that is silently ignored is worse than no rule.
+## Tests and releases
 
 ### Tests that look for the smallest failure
 
@@ -330,14 +412,10 @@ Sometimes no macOS machine is free and GitHub gives up after 15 minutes, with ev
 
 A release starts from the version in `Cargo.toml`. When it has no tag yet and every test passed, the tag is created together with the release and the programs of that same run. If one system fails, nothing is published and the next change tries again.
 
-### Exit status
+## Not covered
 
-A file that breaks the contract (1) and a check that could not run or had no sound reference (2) are different problems for whoever is on call, so a scheduler can tell them apart. A damaged Parquet file belongs to the first kind: the disk worked, the delivery did not. A read error in the middle of a file is never reported as a verdict, and neither is a full disk while keys are being written.
-
-The status has to survive what happens around the program. Rust ends a program that panics with 101, and its usual way to print an error panics when nobody can read it. With its error output closed at the other end, a check of a missing file gave 101 instead of 2. Errors are now written without that risk, and a defect of the program itself ends with 2, because the file was not checked.
-
-## Not covered yet
-
-- `infer` with more than one thread
-- Keeping the summary of a delivery, to compare without the old file
-- Comparing values that go together, such as the mix of products within each store
+- The summary of a delivery cannot be saved, so `compare` needs the old file. A summary has a fixed size and would be small.
+- `compare` looks at one column at a time. A price that changed in a single store can hide in the whole column.
+- `infer` uses one processor. Its evidence can be merged like the summaries of `compare`, so the same division into blocks would work.
+- Merging keys is done by one thread at a time. On many processors, the table could be divided by the first bits of the fingerprint. There was no such machine to measure it on.
+- When two files with quoted headers and the invisible mark of Excel are joined, the second header is reported as a row with misplaced quotes and wrong values.

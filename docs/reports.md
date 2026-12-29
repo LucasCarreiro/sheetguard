@@ -6,11 +6,13 @@
 sheetguard check --contract examples/orders.toml --output orders.xml --output orders.html examples/orders.csv
 ```
 
-Three things hold for every report:
+Three things are true of every report:
 
 - The report files are created before anything is read. If the run ends early, because of a mistake in the contract for example, they are left empty, so a report from yesterday is never taken for a new one.
 - Reports have no date and no duration. The same files give the same bytes.
 - Values are cut at 200 characters.
+
+Text, JUnit and HTML show the letters that a screen would hide. A `web` with a zero-width space at the end is written `web\u{200b}`, a price with a no-break space is `1\u{a0}234`, and letters that turn the direction of the text or control a terminal are written in the same way. JSON keeps the value as it is in the file.
 
 ## JSON
 

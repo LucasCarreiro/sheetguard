@@ -1,0 +1,13 @@
+{
+  "fields": [
+    {"name": "order_id", "type": "string", "constraints": {"required": true, "pattern": "SO-\\d{10}"}},
+    {"name": "sold_on", "type": "date", "format": "%d/%m/%Y", "constraints": {"required": true, "minimum": "01/01/2026", "maximum": "31/12/2026"}},
+    {"name": "store", "type": "integer", "constraints": {"required": true, "minimum": 1, "maximum": 40}},
+    {"name": "barcode", "type": "string", "constraints": {"required": true, "pattern": "\\d{13}"}},
+    {"name": "quantity", "type": "integer", "constraints": {"required": true, "minimum": 1}},
+    {"name": "unit_price", "type": "number", "decimalChar": ",", "groupChar": ".", "constraints": {"required": true, "minimum": "0,01"}},
+    {"name": "total", "type": "number", "decimalChar": ",", "groupChar": ".", "constraints": {"required": true}},
+    {"name": "channel", "type": "string", "constraints": {"required": true, "enum": ["store", "web", "phone"]}},
+    {"name": "note", "type": "string", "constraints": {"maxLength": 40}}
+  ]
+}

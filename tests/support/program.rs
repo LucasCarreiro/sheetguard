@@ -1,3 +1,5 @@
+#![allow(dead_code)]
+
 use std::process::{Command, Output};
 
 pub fn sheetguard(args: &[&str]) -> Command {
