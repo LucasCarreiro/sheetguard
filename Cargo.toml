@@ -1,6 +1,6 @@
 [package]
 name = "sheetguard"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 rust-version = "1.88"
 description = "Data-contract checker for CSV and Parquet files: types, ranges, unique keys, rules across columns, references between files and drift between deliveries"

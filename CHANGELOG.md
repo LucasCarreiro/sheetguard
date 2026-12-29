@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.1 - 2026-12-29
+
+- Letters that cannot be seen, such as a zero-width space or a no-break space, are written by their number in the text, JUnit and HTML reports: `web\u{200b}`. Before, a refused value could look the same as an accepted one. Letters that change the direction of the text and control characters in the name of a file are written in the same way.
+- Two joined files are recognized when both start with the byte order mark that Excel writes in UTF-8. `check` reported every column of the second header, and `infer` wrote a contract where everything was text.
+- `check` refuses `-` given twice. The second one was reported as an empty file.
+- A cell with misplaced quotes is shown in the encoding of the contract.
+- A long `one_of` shows its first 20 values and how many were left out. It is also faster to check: with 400 values, 3 million rows went from 1.3 s to 0.5 s.
+- The packages of a release have the examples and the guides.
+- The reference of the contract and of `compare` left the README for `docs/contract.md` and `docs/compare.md`.
+
 ## 0.1.0 - 2026-12-28
 
 First release.
