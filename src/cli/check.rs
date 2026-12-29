@@ -15,6 +15,10 @@ use super::{
 };
 
 pub fn run(args: &CheckArgs, out: &mut impl Write) -> Result<u8, CliError> {
+    let streams = args.files.iter().filter(|path| is_standard_input(path));
+    if streams.count() > 1 {
+        return Err(CliError::OneStandardInput);
+    }
     let outputs = Outputs::create(&args.outputs)?;
     let contract = read_contract(&args.contract)?;
     let checker = prepare(args, contract.clone())?;

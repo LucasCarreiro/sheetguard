@@ -3,8 +3,6 @@ use std::path::Path;
 
 use sheetguard::{ContractError, InferError, ReferenceError};
 
-use super::name_of;
-
 #[derive(Debug, thiserror::Error)]
 pub enum CliError {
     #[error("{path}: {source}")]
@@ -42,7 +40,7 @@ pub enum CliError {
 impl CliError {
     pub fn file(path: &Path, source: io::Error) -> Self {
         Self::File {
-            path: name_of(path).into_owned(),
+            path: path.display().to_string(),
             source,
         }
     }

@@ -7,14 +7,16 @@ use toml::value::{Datetime, Value};
 
 use super::across::{RawReference, RawRule, RawUnique};
 use super::{
-    Bound, Bounds, Column, ColumnOrder, CompareRules, Contract, ContractProblem, ExtraColumns,
-    FileRules, Kind, Pattern, SameRows, Severity, TextRules, TypeName, Unique,
+    Bound, Bounds, Choices, Column, ColumnOrder, CompareRules, Contract, ContractProblem,
+    ExtraColumns, FileRules, Kind, Pattern, SameRows, Severity, TextRules, TypeName, Unique,
 };
 use crate::date::{DatePattern, Moment, PatternError};
 use crate::encoding::Encoding;
 use crate::number::{Decimal, NumberFormat};
+use crate::wording::grouped;
 
 const MAX_FLOAT_DIGITS: usize = 15;
+const MAX_LISTED_CHOICES: usize = 20;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -357,10 +359,10 @@ impl RawColumn {
         Ok(TextRules {
             length,
             pattern,
-            one_of: self
-                .one_of
-                .as_ref()
-                .map(|allowed| allowed.get_ref().clone()),
+            one_of: self.one_of.as_ref().map(|allowed| Choices {
+                values: allowed.get_ref().iter().cloned().collect(),
+                shown: list_choices(allowed.get_ref()),
+            }),
         })
     }
 
@@ -458,6 +460,15 @@ impl RawColumn {
             )),
             _ => Ok(()),
         }
+    }
+}
+
+fn list_choices(allowed: &[String]) -> String {
+    let (listed, hidden) = allowed.split_at(allowed.len().min(MAX_LISTED_CHOICES));
+    let listed = listed.join(", ");
+    match hidden.len() {
+        0 => listed,
+        hidden => format!("{listed} and {} more", grouped(hidden as u64)),
     }
 }
 

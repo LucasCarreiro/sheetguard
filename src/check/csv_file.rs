@@ -206,13 +206,14 @@ fn read_cell<'a>(
 
 fn check_quotes(record: &Record, checker: &mut RowChecker) {
     let names = &checker.plan.names;
+    let encoding = checker.plan.terms.contract.file.encoding;
     for &(field, misquote) in record.misquoted() {
         let location = Location::line(record.line(field));
         checker.add_row_problem(Rule::Quoting, location, || {
             let name = names.get(field).map_or("no name", String::as_str);
             Sample::of(
                 location,
-                &String::from_utf8_lossy(record.field(field)),
+                &readable(encoding, record.field(field)),
                 Some(format!("column {}, {name}: {misquote}", field + 1)),
             )
         });

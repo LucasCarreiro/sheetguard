@@ -1,6 +1,7 @@
 mod across;
 mod source;
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -313,7 +314,13 @@ pub(crate) enum Kind {
 pub(crate) struct TextRules {
     pub length: Bounds<usize>,
     pub pattern: Option<Pattern>,
-    pub one_of: Option<Vec<String>>,
+    pub one_of: Option<Choices>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct Choices {
+    pub values: BTreeSet<String>,
+    pub shown: String,
 }
 
 #[derive(Debug, Clone)]

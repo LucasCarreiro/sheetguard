@@ -272,6 +272,32 @@ fn reads_the_declared_encoding() {
 }
 
 #[test]
+fn shows_a_badly_quoted_cell_in_the_declared_encoding() {
+    let contract =
+        "[file]\nencoding = \"windows-1252\"\n[[column]]\nname = \"city\"\ntype = \"text\"\n";
+    let report = run(contract, b"city\n\"S\xE3o\" Paulo\n");
+    assert_eq!(only(&report).samples[0].values, ["S\u{e3}o Paulo"]);
+}
+
+#[test]
+fn a_long_list_of_accepted_values_is_not_repeated_in_the_report() {
+    let contract = |count: usize| {
+        let codes: Vec<String> = (0..count).map(|code| format!("\"{code}\"")).collect();
+        let codes = codes.join(", ");
+        format!("[[column]]\nname = \"code\"\ntype = \"text\"\none_of = [{codes}]\n")
+    };
+    let first = "0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19";
+    for (count, expected) in [
+        (20, format!("not one of {first}")),
+        (2_000, format!("not one of {first} and 1,980 more")),
+    ] {
+        let report = run(&contract(count), format!("code\n{}\nx\n", count - 1));
+        assert_eq!(only(&report).expectation, expected);
+        assert_eq!(only(&report).count, 1);
+    }
+}
+
+#[test]
 fn applies_inclusive_bounds_to_dates_and_times() {
     let contract = r#"
 [[column]]

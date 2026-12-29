@@ -126,7 +126,7 @@ impl Column {
                     ..
                 }),
             ) => {
-                format!("not one of {}", allowed.join(", "))
+                format!("not one of {}", allowed.shown)
             }
             (rule, _) => rule.name().to_owned(),
         }
@@ -147,7 +147,7 @@ impl TextRules {
             found(Violation::PatternMismatch);
         }
         if let Some(allowed) = &self.one_of
-            && !allowed.iter().any(|option| option == text)
+            && !allowed.values.contains(text)
         {
             found(Violation::NotAllowed);
         }

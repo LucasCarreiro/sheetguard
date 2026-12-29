@@ -71,6 +71,11 @@ fn reads_csv_from_standard_input() {
     assert_eq!(output.status.code(), Some(0));
     assert!(stdout(&output).starts_with("PASS  standard input\n"));
 
+    let output = run_with_input(&["check", "-c", CONTRACT, "-", "-"], GOOD);
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(stdout(&output), "");
+    assert!(stderr(&output).contains("only one of the files"));
+
     let output = run_with_input(&["infer", "-"], SHIPMENTS);
     assert_eq!(output.status.code(), Some(0));
     assert_eq!(stdout(&output), stdout(&run(&["infer", SHIPMENTS])));
