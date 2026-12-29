@@ -27,11 +27,12 @@ fn write_report(
     contract: &str,
     report: &Report,
 ) -> io::Result<()> {
-    writeln!(out, "{}  {file}", Verdict::of(report).word())?;
+    writeln!(out, "{}  {}", Verdict::of(report).word(), escaped(file))?;
     writeln!(
         out,
-        "      {} checked against {contract}{}",
+        "      {} checked against {}{}",
         counted(report.rows, "row", "rows"),
+        escaped(contract),
         totals(report)
     )?;
     let problems = problems(report);
@@ -121,11 +122,12 @@ pub fn write_compare(out: &mut dyn Write, run: &CompareRun) -> io::Result<()> {
         }
     };
     let indent = " ".repeat(word.len() + 2);
-    writeln!(out, "{word}  {}", run.current_name)?;
+    writeln!(out, "{word}  {}", escaped(run.current_name))?;
     writeln!(
         out,
         "{indent}compared with {} by {}{changes}",
-        run.previous_name, run.contract_name
+        escaped(run.previous_name),
+        escaped(run.contract_name)
     )?;
     for group in groups(drift) {
         if group.notes.is_empty() {

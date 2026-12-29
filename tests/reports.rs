@@ -265,6 +265,15 @@ fn values_from_a_file_cannot_become_markup() {
 }
 
 #[test]
+fn the_text_shows_what_a_terminal_would_hide_or_obey() {
+    let file = "id,city,note\n1,Oslo\u{200b},\n2,\u{202e}Rome,\n";
+    let text = check(&[("\u{1b}[2K.csv", file)], Format::Text);
+    assert!(text.starts_with("FAIL  \\u{1b}[2K.csv\n"), "{text}");
+    assert!(text.contains("\"Oslo\\u{200b}\""), "{text}");
+    assert!(text.contains("\"\\u{202e}Rome\""), "{text}");
+}
+
+#[test]
 fn a_comparison_has_the_same_changes_in_every_format() {
     let previous = orders(90, "Rome", "");
     let current = orders(90, "Oslo", "");

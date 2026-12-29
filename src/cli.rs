@@ -38,6 +38,8 @@ pub fn report_panic(info: &PanicHookInfo) {
 }
 
 fn complain(problem: fmt::Arguments) {
+    let is_unsafe = |letter: char| letter.is_control() && !matches!(letter, '\n' | '\t');
+    let problem = problem.to_string().replace(is_unsafe, "\u{fffd}");
     let _ = writeln!(io::stderr(), "error: {problem}");
 }
 
