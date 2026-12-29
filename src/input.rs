@@ -2,6 +2,8 @@ use std::fs::File;
 use std::io::{self, BufRead, BufReader, Cursor, Read};
 use std::path::Path;
 
+use crate::encoding::UTF8_MARK;
+
 const PARQUET_MARK: &[u8] = b"PAR1";
 const START_BYTES: u64 = 64;
 const BUFFER_BYTES: usize = 64 * 1024;
@@ -52,7 +54,7 @@ const OTHER_FORMATS: [(&[u8], OtherFormat); 11] = [
 impl OtherFormat {
     fn recognize(start: &[u8]) -> Option<Self> {
         let text: Vec<u8> = start
-            .strip_prefix(b"\xEF\xBB\xBF")
+            .strip_prefix(UTF8_MARK)
             .unwrap_or(start)
             .iter()
             .filter(|byte| !byte.is_ascii_whitespace())

@@ -2,6 +2,8 @@ use std::io::{self, BufRead, Cursor, Read};
 
 use serde::Deserialize;
 
+pub const UTF8_MARK: &[u8] = b"\xEF\xBB\xBF";
+
 const WINDOWS_1252_HIGH: [Option<char>; 32] = [
     Some('\u{20AC}'),
     None,
@@ -105,10 +107,13 @@ pub enum ByteOrderMark {
 pub fn strip_byte_order_mark<R: BufRead + Send>(
     mut input: R,
 ) -> io::Result<(Option<ByteOrderMark>, impl BufRead + Send)> {
-    let mut start = Vec::with_capacity(3);
-    input.by_ref().take(3).read_to_end(&mut start)?;
+    let mut start = Vec::with_capacity(UTF8_MARK.len());
+    input
+        .by_ref()
+        .take(UTF8_MARK.len() as u64)
+        .read_to_end(&mut start)?;
     let (mark, length) = match start.as_slice() {
-        [0xEF, 0xBB, 0xBF] => (Some(ByteOrderMark::Utf8), 3),
+        UTF8_MARK => (Some(ByteOrderMark::Utf8), UTF8_MARK.len()),
         [0xFF, 0xFE, ..] | [0xFE, 0xFF, ..] => (Some(ByteOrderMark::Utf16), 2),
         [0, 1..=255, ..] | [1..=255, 0, ..] => (Some(ByteOrderMark::Utf16), 0),
         _ => (None, 0),

@@ -4,6 +4,7 @@ use std::io::{self, BufRead};
 
 use memchr::memchr_iter;
 
+use crate::encoding::UTF8_MARK;
 pub use blocks::{Block, Blocks};
 
 pub const MAX_RECORD_BYTES: usize = 4 * 1024 * 1024;
@@ -114,11 +115,18 @@ impl Record {
             Some(Damage::NullBytes)
         } else if self.len() != header.len() {
             Some(Damage::FieldCount)
-        } else if self.len() > 1 && self.bytes == header.bytes && self.ends == header.ends {
+        } else if self.len() > 1 && self.repeats(header) {
             Some(Damage::RepeatedHeader)
         } else {
             None
         }
+    }
+
+    fn repeats(&self, header: &Self) -> bool {
+        let bytes = self.bytes.strip_prefix(UTF8_MARK).unwrap_or(&self.bytes);
+        let mark = self.bytes.len() - bytes.len();
+        let ends = self.ends.iter().map(|end| end.checked_sub(mark));
+        bytes == header.bytes && ends.eq(header.ends.iter().copied().map(Some))
     }
 
     fn size(&self) -> usize {

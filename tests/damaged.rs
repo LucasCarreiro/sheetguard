@@ -151,6 +151,9 @@ fn recognizes_two_files_joined_into_one() {
         reason_not_to_learn_from(file),
         "line 3 is the header again, as if two files had been joined"
     );
+    let marked = "\u{feff}sku,units\na,1\n\u{feff}sku,units\nb,2\n";
+    assert_eq!(problems(marked), [rows(Rule::RepeatedHeader, &[3])]);
+    assert!(reason_not_to_learn_from(marked).contains("line 3 is the header again"));
     let words = "[[column]]\nname = \"word\"\ntype = \"text\"\n";
     assert!(check(words, "word\nthe\nword\n").passed());
 }
