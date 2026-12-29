@@ -51,27 +51,27 @@ Same machine, one run.
 
 ## Four processors on two cores
 
-The same 10 million rows on a GitHub runner, an Intel Xeon Platinum 8573C with 4 processors on 2 cores, rustc 1.101.0. The fastest of two runs, from the benchmark job of [this execution](https://github.com/LucasCarreiro/sheetguard/actions/runs/52224456337).
+The same 10 million rows on a GitHub runner, an Intel Xeon 6975P-C with 4 processors on 2 cores, rustc 1.101.0. The fastest of two runs, from the benchmark job of [this execution](https://github.com/LucasCarreiro/sheetguard/actions/runs/52442060050).
 
 | File | Checks | Threads | Time | Rows per second | Peak memory |
 | --- | --- | ---: | ---: | ---: | ---: |
-| csv, 661 MiB | cells and one rule | 1 | 7.12 s | 1.4 million | 16 MiB |
-| csv, 661 MiB | cells and one rule | 2 | 3.59 s | 2.8 million | 16 MiB |
-| csv, 661 MiB | cells and one rule | 4 | 3.55 s | 2.8 million | 18 MiB |
-| csv, 661 MiB | the same and a unique key | 1 | 10.99 s | 0.9 million | 267 MiB |
-| csv, 661 MiB | the same and a unique key | 2 | 5.62 s | 1.8 million | 274 MiB |
-| csv, 661 MiB | the same and a unique key | 4 | 5.32 s | 1.9 million | 277 MiB |
-| csv, 661 MiB | the same, 32 MiB for keys | 4 | 6.02 s | 1.7 million | 60 MiB |
-| parquet, 308 MiB | cells and one rule | 1 | 6.89 s | 1.5 million | 16 MiB |
-| parquet, 308 MiB | cells and one rule | 2 | 3.54 s | 2.8 million | 25 MiB |
-| parquet, 308 MiB | cells and one rule | 4 | 2.78 s | 3.6 million | 38 MiB |
-| parquet, 308 MiB | the same and a unique key | 1 | 10.42 s | 1.0 million | 277 MiB |
-| parquet, 308 MiB | the same and a unique key | 2 | 5.36 s | 1.9 million | 294 MiB |
-| parquet, 308 MiB | the same and a unique key | 4 | 4.30 s | 2.3 million | 318 MiB |
-| parquet, 308 MiB | the same, 32 MiB for keys | 4 | 5.00 s | 2.0 million | 90 MiB |
-| csv and parquet, 968 MiB | compared with each other | 1 | 21.21 s | 0.9 million | 17 MiB |
-| csv and parquet, 968 MiB | compared with each other | 2 | 10.79 s | 1.9 million | 26 MiB |
-| csv and parquet, 968 MiB | compared with each other | 4 | 9.77 s | 2.0 million | 40 MiB |
+| csv, 661 MiB | cells and one rule | 1 | 5.38 s | 1.9 million | 16 MiB |
+| csv, 661 MiB | cells and one rule | 2 | 2.70 s | 3.7 million | 16 MiB |
+| csv, 661 MiB | cells and one rule | 4 | 2.29 s | 4.4 million | 19 MiB |
+| csv, 661 MiB | the same and a unique key | 1 | 8.30 s | 1.2 million | 267 MiB |
+| csv, 661 MiB | the same and a unique key | 2 | 4.22 s | 2.4 million | 273 MiB |
+| csv, 661 MiB | the same and a unique key | 4 | 3.40 s | 2.9 million | 279 MiB |
+| csv, 661 MiB | the same, 32 MiB for keys | 4 | 3.89 s | 2.6 million | 56 MiB |
+| parquet, 308 MiB | cells and one rule | 1 | 5.15 s | 1.9 million | 16 MiB |
+| parquet, 308 MiB | cells and one rule | 2 | 2.60 s | 3.9 million | 25 MiB |
+| parquet, 308 MiB | cells and one rule | 4 | 1.94 s | 5.1 million | 38 MiB |
+| parquet, 308 MiB | the same and a unique key | 1 | 8.00 s | 1.2 million | 277 MiB |
+| parquet, 308 MiB | the same and a unique key | 2 | 4.11 s | 2.4 million | 294 MiB |
+| parquet, 308 MiB | the same and a unique key | 4 | 3.12 s | 3.2 million | 314 MiB |
+| parquet, 308 MiB | the same, 32 MiB for keys | 4 | 3.48 s | 2.9 million | 94 MiB |
+| csv and parquet, 968 MiB | compared with each other | 1 | 15.79 s | 1.3 million | 16 MiB |
+| csv and parquet, 968 MiB | compared with each other | 2 | 8.16 s | 2.5 million | 26 MiB |
+| csv and parquet, 968 MiB | compared with each other | 4 | 6.37 s | 3.1 million | 40 MiB |
 
 ## Next to Frictionless
 
@@ -93,7 +93,7 @@ time sheetguard check --contract benchmark/sales.toml --threads 1 target/sales.c
 
 - Without `unique`, memory is the same for 10 and 30 million rows. The operating system counts from the moment the script starts the program, so no value can be lower than the script itself, 16 to 18 MiB.
 - A second core makes the work on 10 million rows 1.6 to 2 times faster. These are shared virtual machines and single runs vary by 10% or more, which is why the table of 30 million rows has two cases above 2.
-- Processors that share a core add much less: from 2 to 4 threads the runner gains 1% to 27%.
+- Processors that share a core add much less: from 2 to 4 threads the runner gains 18% to 34%.
 - With `unique`, the peak is the limit for keys (256 MiB unless `--key-memory` says otherwise) and 10 to 20 MiB for the work of each thread.
 - With 10 million rows, a limit of 32 MiB sends about 380 MiB to temporary files. It cost from 16% to 18% here. A slow disk would cost more.
 - Comparing costs 45% to 55% more than checking the same two files. Every cell is counted and every row gets a fingerprint.
